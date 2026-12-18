@@ -1,0 +1,19 @@
+Sound effects in this folder
+
+intro_door_start_drive.mp3
+  1) Car door closing — "Car_door_SFX" (door_closing.wav) by looneybits, OpenGameArt.org, CC0 1.0
+     https://opengameart.org/content/cardoorsfx
+  2) Engine start and pulling away — "Autostarten und wegfahren 01.ogg" (Dacia Logan MCV) by Huhu Uet,
+     Wikimedia Commons, CC BY-SA 3.0 (also GFDL)
+     https://commons.wikimedia.org/wiki/File:Autostarten_und_wegfahren_01.ogg
+  Edited: joined, levelled, faded. This edited clip is shared under CC BY-SA 3.0.
+
+car_door_close.mp3
+  "Car_door_SFX" (door_closing.wav) by looneybits, OpenGameArt.org, CC0 1.0. Edited: levelled, faded.
+
+ice_melt_steam.mp3
+  1) Steam hisses — "Steam release sounds" (steam_hisses.zip) by XilliX, OpenGameArt.org, CC0 1.0
+     https://opengameart.org/content/steam-release-sounds
+  2) Dripping water — "Dripping water loop" by supergamez2014, OpenGameArt.org, CC0 1.0
+     https://opengameart.org/content/dripping-water-loop
+  Edited: joined, layered, levelled, faded.

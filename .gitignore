@@ -1,0 +1,11 @@
+node_modules/
+build/
+# 大型美術資產放在 R2，不進 git
+public/assets/u/
+public/assets/chars/
+public/assets/env/
+public/assets/portraits/
+# 本機 HTTPS 憑證與部署憑證
+key.pem
+cert.pem
+.env
