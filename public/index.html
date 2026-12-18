@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NOUS 末日種子庫</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/"}}</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="whiteout"></div>
+<div id="fade"></div>
+
+<!-- ============ 入口 ============ -->
+<section id="scr-join" class="screen">
+  <div class="plate">
+    <header class="brand"><b>N O U S</b><i>/</i><span>THE POTATO AGE</span><em>EXPEDITION 01</em></header>
+    <h1>末日種子庫</h1>
+    <p class="lede">人類成功度過了末日，卻沒能度過馬鈴薯。</p>
+    <form id="join-form" autocomplete="off">
+      <label><span>CALLSIGN　隊員名稱</span><input id="in-name" maxlength="12" placeholder="例如 Jami" required></label>
+      <label><span>ROOM　房間代碼</span><input id="in-room" maxlength="6" placeholder="留空＝建立新房間"></label>
+      <button class="btn primary" type="submit">加入遠征隊</button>
+    </form>
+    <p id="join-err" class="err" role="alert"></p>
+    <footer class="fine"><span>2–6 人連線合作</span><span>無線電語音：按住發話、放開送出</span><span>建議使用桌面版 Chrome／Edge</span></footer>
+  </div>
+</section>
+
+<!-- ============ 房間 ============ -->
+<section id="scr-lobby" class="screen" hidden>
+  <div class="plate wide">
+    <header class="brand"><b>N O U S</b><i>/</i><span>STAGING ROOM</span><em id="solo-tag" hidden>SOLO TEST</em></header>
+    <div class="lobby-grid">
+      <div>
+        <div class="roomcode"><span>房間代碼</span><output id="room-code">----</output><button id="btn-copy" class="btn ghost sm" type="button">複製邀請連結</button></div>
+        <h2>隊伍　<small id="team-count">0 / 6</small></h2>
+        <ol id="team" class="team"></ol>
+        <p class="hint" id="lobby-hint">至少兩位隊員，全員準備後即可出發。</p>
+      </div>
+      <div>
+        <h2>選擇角色</h2>
+        <div id="chars" class="chars">
+          <button type="button" data-char="stark"><img src="assets/portraits/stark.webp" alt=""><b>Stark</b></button>
+          <button type="button" data-char="stanlee"><img src="assets/portraits/stanlee.webp" alt=""><b>Stan Lee</b></button>
+          <button type="button" data-char="gwen"><img src="assets/portraits/gwen.webp" alt=""><b>Gwen</b></button>
+        </div>
+        <h2>無線電</h2>
+        <div class="radio-test">
+          <select id="mic-dev" aria-label="選擇麥克風" hidden></select>
+          <button id="btn-mictest" class="btn ghost" type="button">按住測試麥克風</button>
+          <span id="mic-state" class="hint">放開後會播放你剛才的錄音。</span>
+        </div>
+        <div class="actions">
+          <button id="btn-bot" class="btn ghost" type="button" title="一個人測試時，由電腦補上第二位隊員">加入電腦隊員</button>
+          <button id="btn-ready" class="btn" type="button">準備</button>
+          <button id="btn-start" class="btn primary" type="button" disabled>出發</button>
+        </div>
+      </div>
+    </div>
+    <footer class="fine keys"><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移動</span><span><kbd>Shift</kbd> 跑</span><span>拖曳滑鼠 轉視角</span><span><kbd>E</kbd> 互動</span><span><kbd>G</kbd> 放下／交給同伴</span><span><kbd>Q</kbd> 求助標記</span><span>按住 <kbd>Space</kbd> 無線電</span></footer>
+  </div>
+</section>
+
+<!-- ============ 遊戲 HUD ============ -->
+<div id="hud" hidden>
+  <div id="objective" class="panel"><div class="tag" id="obj-tag">S1</div><div><h3 id="obj-title"></h3><p id="obj-text"></p><ul id="obj-list"></ul></div></div>
+  <div id="timer" class="panel" hidden><span>DEPARTURE</span><output id="timer-val">3:30</output></div>
+  <ul id="mates"></ul>
+  <div id="toasts" aria-live="polite"></div>
+  <div id="subtitle" hidden><b></b><span></span></div>
+  <div id="prompt" hidden><kbd>E</kbd><div><b id="prompt-verb"></b><span id="prompt-name"></span><small id="prompt-desc"></small></div></div>
+  <div id="progress" hidden><i></i></div>
+  <div id="hand" class="panel" hidden><span>手持</span><b id="hand-name"></b><small><kbd>G</kbd> 放下</small></div>
+  <div id="stick" aria-label="移動搖桿"><i></i></div>
+  <button id="t-ping" type="button">求助</button>
+  <div id="radio">
+    <div id="radio-rx" hidden><i class="wave"></i><span></span></div>
+    <button id="ptt" type="button"><i></i><b>按住發話</b><small>Space</small></button>
+  </div>
+  <div id="loading" hidden><div class="bar"><i></i></div><span>載入場景…</span></div>
+</div>
+
+<!-- 面板：配電盤 / 排風台 / 目錄電腦 -->
+<aside id="ui-panel" class="console" hidden>
+  <header><b>SWITCHBOARD　中央配電盤</b><button class="x" data-close type="button" aria-label="關閉">Esc</button></header>
+  <div class="tray"><span>共用托盤 Tray</span><output id="tray-n">0</output><span>保險絲 Fuse</span><output id="fuse-n">1/4</output><span>必要功能 Required</span><output id="req-n">1/4</output></div>
+  <div id="slots" class="slots"></div>
+  <div class="carousels">
+    <div data-room="W"><h4>Workshop 旋轉零件櫃</h4><div class="faces"></div></div>
+    <div data-room="O"><h4>Office 旋轉檔案櫃</h4><div class="faces"></div></div>
+  </div>
+  <p class="hint">點槽位插入或取回保險絲。支線通電後可選定櫃面並保持，房內隊友才拿得到；離開面板即退回展示面。</p>
+</aside>
+<aside id="ui-vent" class="console" hidden>
+  <header><b>VENTILATION　排風台</b><button class="x" data-close type="button" aria-label="關閉">Esc</button></header>
+  <div id="vent-rooms" class="vent"></div>
+  <p class="hint">同一時間只能清一間。選定路段後留在台上；室內隊友關上分區門，約四秒後視野清晰。離開排風台風機就會停。</p>
+</aside>
+<aside id="ui-pc" class="console" hidden>
+  <header><b>INDEX　目錄電腦</b><button class="x" data-close type="button" aria-label="關閉">Esc</button></header>
+  <div class="pc-sum"><span>已查</span><output id="pc-known">0</output><span>已知種類至少</span><output id="pc-kinds">0</output></div>
+  <div id="pc-list" class="pc-list"></div>
+</aside>
+
+<!-- 片頭 / 結局 / 邀請 -->
+<section id="cine" class="cine" hidden><div class="cine-in"><small id="cine-tag"></small><p id="cine-text"></p><span id="cine-sub"></span></div><button id="cine-skip" class="btn ghost sm" type="button">略過</button></section>
+<section id="invite" class="cine" hidden>
+  <div class="invite-in"><img id="inv-face" alt=""><b id="inv-name"></b><p id="inv-text"></p>
+    <div class="yn"><button id="inv-yes" class="btn" type="button" disabled>YES</button><button id="inv-no" class="btn" type="button" disabled>NO</button></div>
+    <span id="inv-timer" class="hint"></span></div>
+</section>
+<section id="result" class="screen" hidden>
+  <div class="plate wide">
+    <header class="brand"><b>N O U S</b><i>/</i><span>MANIFEST</span><em id="res-ending"></em></header>
+    <h1 id="res-title"></h1>
+    <div class="stats"><div><output id="res-kinds">0</output><span>不同種類</span></div><div><output id="res-boxes">0</output><span>有效箱數</span></div><div><output id="res-portions">0</output><span>作物份數</span></div><div><output id="res-dups">0</output><span>重複份數</span></div></div>
+    <div id="res-list" class="crops"></div>
+    <p id="res-note" class="hint"></p>
+    <div class="actions"><button id="btn-again" class="btn primary" type="button">回到房間再出發</button></div>
+  </div>
+</section>
+<script>
+// If the game script fails to start (no WebGL, a blocked file, an unsupported browser) say so on the join screen instead of doing nothing.
+(function () { var first = '';
+  function say(t) { if (!first) first = t; var el = document.getElementById('join-err'); if (el && !window.__nousReady) el.textContent = '遊戲無法啟動：' + first + '（請截圖這行字回報）'; }
+  addEventListener('error', function (e) { var t = e.target; if (e.message) say(e.message); else if (t && /^(SCRIPT|LINK)$/.test(t.tagName)) say('檔案載入失敗 ' + (t.src || t.href)); }, true);
+  addEventListener('unhandledrejection', function (e) { if (!window.__nousReady) say(String(e.reason && e.reason.message || e.reason)); });
+  document.getElementById('join-form').addEventListener('submit', function (e) { if (!window.__nousReady) { e.preventDefault(); say(first || '遊戲程式尚未載入完成，請稍候再按一次'); } });
+})();
+</script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
