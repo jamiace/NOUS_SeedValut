@@ -193,7 +193,7 @@ const MODS = {
         this.beacons = [-4.7, 4.7].map(x => { const b = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 8), new THREE.MeshBasicMaterial({ color: 0xff2a1a })); b.position.set(x, 6.9, -8.75); world.dyn.add(b); return { b, l: light(x, 6.9, -8.2, [1, 0.04, 0.02], 0, 9), h: halo(x, 6.9, -8.7, 0xff2414, 3.4) }; }); }
       /* steam off the ice while the heater works: three sheets of flowing noise in front of the frozen seam — one continuous plume, thick at the ice and thinning as it rises */
       { const box = this.ice ? new THREE.Box3().setFromObject(this.ice) : new THREE.Box3(new THREE.Vector3(-2.6, 0, -8.4), new THREE.Vector3(2.6, 3, -8)), w = box.max.x - box.min.x + 1.6, h = 5.2, cx = (box.min.x + box.max.x) / 2;
-        const frag = `uniform float uTime, uK, uSeed; varying vec2 vUv;
+        const frag = `uniform float uTime, uK, uSeed; varying vec2 vUv; varying float vD;
           float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
           float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(hash(i), hash(i + vec2(1., 0.)), f.x), mix(hash(i + vec2(0., 1.)), hash(i + vec2(1., 1.)), f.x), f.y); }
           float fbm(vec2 p){ float a = .5, s = 0.; for (int i = 0; i < 5; i++) { s += a * noise(p); p = p * 2.03 + 17.; a *= .5; } return s; }
@@ -203,9 +203,9 @@ const MODS = {
             float n = fbm(q), rise = pow(1. - u.y, 1.5);
             float d = smoothstep(.44, .60, n + rise * .34 - .05); /* solid against the ice, breaking into separate wisps higher up */
             float side = smoothstep(0., .22, u.x) * smoothstep(1., .78, u.x), foot = smoothstep(0., .05 + .08 * noise(vec2(u.x * 9. + uSeed, t * .3)), u.y);
-            gl_FragColor = vec4(vec3(.95, .97, 1.), d * side * foot * smoothstep(1., .82, u.y) * mix(.85, .93, rise) * uK); }`; /* opacity 0.85 (thin, high) to 0.93 (against the ice) */
+            gl_FragColor = vec4(vec3(.95, .97, 1.), d * side * foot * smoothstep(1., .82, u.y) * mix(.85, .93, rise) * uK * smoothstep(1., 4., vD)); }`; /* opacity 0.85 (thin, high) to 0.93 (against the ice); fades out within 4 m of the camera so the sheet never fills the screen when the camera is up against it */
         this.steamU = { uTime: { value: 0 }, uK: { value: 0 } }; const geo = new THREE.PlaneGeometry(w, h); geo.translate(0, h / 2, 0); world.stage.disposables.push(geo);
-        this.steam = [0.2, 0.75].map((dz, i) => { const m = new THREE.ShaderMaterial({ uniforms: { ...this.steamU, uSeed: { value: i * 7.3 } }, vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }', fragmentShader: frag, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+        this.steam = [0.2, 0.75].map((dz, i) => { const m = new THREE.ShaderMaterial({ uniforms: { ...this.steamU, uSeed: { value: i * 7.3 } }, vertexShader: 'varying vec2 vUv; varying float vD; void main(){ vUv = uv; vec4 mv = modelViewMatrix * vec4(position, 1.); vD = -mv.z; gl_Position = projectionMatrix * mv; }', fragmentShader: frag, transparent: true, depthWrite: false, side: THREE.DoubleSide });
           const pl = new THREE.Mesh(geo, m); pl.position.set(cx, 0.05, box.max.z + dz); pl.visible = false; pl.renderOrder = 5; pl.userData.noMirror = true; world.dyn.add(pl); world.stage.disposables.push(m); return pl; }); sfxLoad(SFX.melt); }
       // half of the S3 white-out sheet + drifting snow over the whole yard
       const dyn = world.dyn, sg = world.stage; loadDrift(sg).then(mk => { if (world.stage !== sg) return; const at = []; for (const [y, ox, oz] of [[0, 0, 0], [4, 3, 5], [8, 0, 0]]) for (let x = -21; x <= 21; x += 6) for (let z = -15; z <= 15; z += 10) at.push([x + ox, z + oz, y]); dyn.add(mk.field(at)); });
