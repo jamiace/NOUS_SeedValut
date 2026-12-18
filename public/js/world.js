@@ -305,6 +305,7 @@ let _radial = null;
 export function radialTex() { if (_radial) return _radial; const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d'), r = g.createRadialGradient(64, 64, 0, 64, 64, 64);
   r.addColorStop(0, 'rgba(255,255,255,1)'); r.addColorStop(0.25, 'rgba(255,255,255,.62)'); r.addColorStop(0.6, 'rgba(255,255,255,.16)'); r.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = r; g.fillRect(0, 0, 128, 128);
   _radial = new THREE.CanvasTexture(c); return _radial; }
+const _up = new THREE.Vector3(0, 1, 0), _v = new THREE.Vector3(), _q = new THREE.Quaternion();
 export class Avatar {
   constructor(world, { id, name, char, local }) {
     this.world = world; this.id = id; this.name = name; this.local = local; this.x = 0; this.z = 0; this.r = 0; this.tx = 0; this.tz = 0; this.tr = 0; this.anim = -1; this.want = 0; this.hand = null; this.buf = []; this.px = 0; this.pz = 0; this.v = 0;
@@ -314,7 +315,11 @@ export class Avatar {
       this.model = SkeletonUtils.clone(g.scene); this.group.add(this.model);
       const box = new THREE.Box3().setFromObject(this.model), h = box.max.y - box.min.y; if (h > 0.5) this.model.scale.setScalar(1.74 / h); this.model.position.y = -box.min.y * (1.74 / h); this.gait = g.userData.gait || {}; this.model.traverse(o => o.layers.enable(1)); /* layer 1 = casts a character shadow */
       this.mixer = new THREE.AnimationMixer(this.model);
-      this.actions = ANIM_RX.map(rx => { const c = g.animations.find(a => rx.test(a.name)); return c ? this.mixer.clipAction(c) : null; });
+      this.actions = ANIM_RX.map(rx => { const c = g.animations.find(a => /^(Pick|Hold)_/.test(a.name) ? false : rx.test(a.name)); return c ? this.mixer.clipAction(c) : null; });
+      /* picking up S1 items: Pick_<item> is a whole-body one-shot, Hold_<item> the arm pose kept while carrying (tools/charanim) */
+      this.carry = {}; for (const c of g.animations) { const m = /^(Pick|Hold)_(\w+)$/.exec(c.name); if (!m) continue; const e = this.carry[m[2]] ??= {};
+        if (m[1] === 'Pick') { e.pick = this.mixer.clipAction(c); e.pick.setLoop(THREE.LoopOnce, 1); e.pick.clampWhenFinished = true; e.dur = c.duration; e.ex = c.userData || {}; e.hand = this.model.getObjectByName(e.ex.hand); }
+        else e.hold = c.tracks.map(t => { const i = t.name.lastIndexOf('.'), b = this.model.getObjectByName(t.name.slice(0, i)); return b && t.name.slice(i + 1) === 'quaternion' ? [b, new THREE.Quaternion().fromArray(t.values, 0)] : null; }).filter(Boolean); }
       this.setAnim(this.want);
     }).catch(e => console.warn('char', e));
   }
@@ -322,7 +327,21 @@ export class Avatar {
   /* a position from the server (10 per second): kept with its arrival time and played back a moment later at constant speed */
   net(x, z) { this.tx = x; this.tz = z; const b = this.buf; b.push({ t: performance.now(), x, z }); if (b.length > 8) b.shift(); }
   setAnim(code) { this.want = code; if (code !== ANIM.walk && code !== ANIM.run) this.play(code); }
+  /* this avatar picked up item k: the pick clip plays (walking cuts it short), then the arms keep the hold pose */
+  pickUp(k) { const e = this.carry?.[k]; this.holding = k; this.holdW = 0; if (!e?.pick) return; this.picking = { k, e, t: 0 };
+    const prev = this.actions?.[this.anim]; e.pick.reset().setEffectiveWeight(1).setEffectiveTimeScale(1).fadeIn(0.2).play(); if (prev) prev.fadeOut(0.2); this.anim = -1; }
+  drop() { this.holding = null; this.endPick(); }
+  endPick() { const P = this.picking; if (!P) return; this.picking = null; if (P.t >= P.e.dur) this.holdW = 1; /* the clip ends in the hold pose */ P.e.pick.fadeOut(0.25); this.anim = -1; this.play(this.want); }
+  /* where the carried item is (world position + rotation), or null while it still lies where it was */
+  itemPose(k, out) {
+    const e = this.carry?.[k], P = this.picking; if (!e?.ex?.frames || !e.hand) return false;
+    if (P && P.k === k) { const ex = e.ex, f = ex.frames, t = P.t; if (t < ex.grab) return null;
+      const i = Math.min(f.length - 1, t * ex.fps), a = f[Math.floor(i)], b = f[Math.min(f.length - 1, Math.floor(i) + 1)], u = i - Math.floor(i), ry = new THREE.Quaternion().setFromAxisAngle(_up, this.r);
+      out.p.set(a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u).applyQuaternion(ry).add(this.group.position);
+      out.q.set(a[3], a[4], a[5], a[6]).slerp(_q.set(b[3], b[4], b[5], b[6]), u).premultiply(ry); return true; }
+    const o = e.ex.offset; e.hand.getWorldPosition(out.p); e.hand.getWorldQuaternion(out.q); out.p.add(_v.set(o[0], o[1], o[2]).applyQuaternion(out.q)); out.q.multiply(_q.set(o[3], o[4], o[5], o[6])); return true; }
   play(code) {
+    if (this.picking) { if (code !== ANIM.walk && code !== ANIM.run) { this.want = code; return; } this.endPick(); if (code === this.anim) return; }
     if (!this.actions || code === this.anim) return;
     const next = this.actions[code] || this.actions[0]; if (!next) return;
     const prev = this.actions[this.anim]; next.reset().setEffectiveWeight(1).fadeIn(0.18).play(); if (prev && prev !== next) prev.fadeOut(0.18); this.anim = code;
@@ -337,7 +356,10 @@ export class Avatar {
       this.play(code); this.actions[this.anim]?.setEffectiveTimeScale(rate); }
     let d = this.tr - this.r; d = Math.atan2(Math.sin(d), Math.cos(d)); this.r += d * Math.min(1, dt * 12);
     this.group.position.set(this.x, 0, this.z); if (this.model) this.model.rotation.y = this.r;
+    if (this.picking && (this.picking.t += dt) >= this.picking.e.dur) this.endPick();
     this.mixer?.update(dt);
+    /* carrying: the arms stay in the hold pose over whatever the body plays */
+    const h = this.holding && !this.picking && this.carry?.[this.holding]?.hold; if (h) { this.holdW = Math.min(1, (this.holdW || 0) + dt / 0.2); for (const [b, q] of h) b.quaternion.slerp(q, this.holdW); }
   }
   dispose() { this.world.scene.remove(this.group); }
 }

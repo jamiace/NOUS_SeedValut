@@ -30,8 +30,8 @@ const fetchToCache = (u, dest) => pending.get(u) || pending.set(u, new Promise(o
 const server = http.createServer(async (req, res) => {
   const u = decodeURIComponent(req.url.split('?')[0]);
   if (u === '/healthz') { res.writeHead(200); return res.end('ok'); }
-  const vendor = u.startsWith('/vendor/three/'), root = vendor ? path.join(R, 'node_modules/three') : PUB;
-  const file = path.join(root, vendor ? u.slice('/vendor/three/'.length) : (u === '/' ? 'index.html' : u));
+  const vendor = u.startsWith('/vendor/three/'), lab = u.startsWith('/lab/'), root = vendor ? path.join(R, 'node_modules/three') : lab ? path.join(R, 'tools/charanim') : PUB; /* /lab/ = 動作實驗室（tools/charanim） */
+  const file = path.join(root, vendor ? u.slice('/vendor/three/'.length) : lab ? u.slice('/lab/'.length) : (u === '/' ? 'index.html' : u));
   if (!path.resolve(file).startsWith(root)) { res.writeHead(403); return res.end(); }
   if (fs.existsSync(file)) return sendFile(res, file);
   /* 本機沒有：只有 /assets/ 底下的才去線上拿（程式碼一律用本機的） */

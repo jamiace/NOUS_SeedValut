@@ -177,7 +177,7 @@ const MODS = {
   // ---------------- S1 ----------------
   S1: {
     setup() {
-      this.obj = { heater: world.pivot('Heater'), crowbar: world.pivot('Crowbar'), shovel: world.pivot('rusted_spade') };
+      this.obj = { heater: world.pivot('Heater'), crowbar: world.pivot('Crowbar'), shovel: world.pivot('rusted_spade') }; this.holders = {};
       const b = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.16, 0.42), new THREE.MeshStandardMaterial({ color: 0xb5562e, roughness: 0.95 })); const g = new THREE.Group(); g.add(b); b.position.y = 0.08; g.userData.home = new THREE.Vector3(-12, 0.5, 9); world.dyn.add(g); this.obj.blanket = g;
       this.ice = world.pivot('WinterSeal'); this.leaf = [world.pivot('LeafL'), world.pivot('LeafR')]; this.opened = false;
       /* roofs of the three work sheds, and the shutter header over each open front (2.53–3.82 m, measured from S1.bin): above head height, so they stop the camera and never the players */
@@ -222,7 +222,12 @@ const MODS = {
         this.steamU.uTime.value = t % 1000; this.steamU.uK.value = K; for (const pl of this.steam) pl.visible = K > 0; }
       { const t = performance.now() / 1000, k = 0.18 + 0.82 * Math.pow(Math.max(0, Math.sin(t * 2.2)), 6); for (const q of this.beacons) { q.l.intensity = 5 * k; q.h.material.opacity = 0.2 + 0.8 * k; q.b.material.color.setRGB(0.25 + 0.75 * k, 0.03, 0.02); } }
       for (const k in this.obj) { const o = this.obj[k], it = st.items[k]; if (!o) continue; const a = it.holder != null && av(it.holder);
-        if (a) { const p = holdPos(a); o.position.set(p.x, 0.95, p.z); o.rotation.y = a.r; } else { o.position.set(it.at[0], it.placed ? 0 : (o.userData.home.x === it.at[0] ? o.userData.home.y : 0.02), it.at[1]); } }
+        /* who holds it changed: the new holder plays the pick-up (and turns to face it if it is me), the old one lets go */
+        if (this.holders[k] !== it.holder) { if (this.holders[k] != null) av(this.holders[k])?.drop(); if (a) { a.pickUp(k); if (it.holder === me) { local.r = Math.atan2(o.position.x - local.x, o.position.z - local.z); a.tr = local.r; } } this.holders[k] = it.holder; }
+        const pose = a ? a.itemPose(k, this.pose ??= { p: new THREE.Vector3(), q: new THREE.Quaternion() }) : null;
+        if (a && pose) { /* in the hand; it slides there over the moment of the grab */ const g = o.userData.grabK = Math.min(1, (o.userData.grabK ?? 0) + dt / 0.15); o.position.lerp(this.pose.p, g < 1 ? g : 1); o.quaternion.slerp(this.pose.q, g < 1 ? g : 1); o.userData.yaw = a.r; }
+        else if (a && pose === false) { const p = holdPos(a); o.position.set(p.x, 0.95, p.z); o.rotation.set(0, a.r, 0); }
+        else { if (!a) { o.userData.grabK = 0; o.rotation.set(0, o.userData.yaw || 0, 0); } if (!a) o.position.set(it.at[0], it.placed ? 0 : (o.userData.home.x === it.at[0] ? o.userData.home.y : 0.02), it.at[1]); } }
     },
     hud() { const ph = st.phase; objective('S1', '冰封入口', '想辦法進入種子庫。', [['大門 Door', { frozen: 'Frozen 冰封', melting: `Melt 融冰 ${Math.round(st.melt * 100)}%`, melted: '冰退了，待開門', open: 'Open 已開啟' }[ph], ph === 'open' ? 'ok' : 'warn'], ...(ph === 'melted' ? [['左側 Left', st.sides.left ? roster.get(st.sides.left)?.name : '— 空位'], ['右側 Right', st.sides.right ? roster.get(st.sides.right)?.name : '— 空位']] : []), ...(ph === 'open' ? [['全隊到門口集合', '→', 'ok']] : [])]); },
     list() {
@@ -371,7 +376,7 @@ const MODS = {
 
 // ================= stage flow =================
 async function enterStage(m) {
-  loadingStage = true; closeUI(); $('#cine').hidden = true; cineQuiet(0.8); stage = m.stage; st = m.st; solo = m.solo;
+  loadingStage = true; closeUI(); $('#cine').hidden = true; cineQuiet(0.8); stage = m.stage; st = m.st; solo = m.solo; for (const a of world.avatars.values()) a.drop(); /* nobody carries an S1 item into the next stage */
   show('none'); $('#hud').hidden = false; $('#loading').hidden = false; $('#timer').hidden = true; $('#whiteout').style.opacity = 0; stopProgress();
   stagesData = stagesData || await (await fetch('data/stages.json')).json();
   if (!Object.keys(crops).length) for (const c of await (await fetch('data/crops.json')).json()) crops[c.id] = c;
@@ -399,7 +404,7 @@ function loop(t) {
   else if (mx || mz) {
     const y = world.cam.yaw, fx = -Math.sin(y), fz = -Math.cos(y), rx = Math.cos(y), rz = -Math.sin(y);
     let vx = fx * mz + rx * mx, vz = fz * mz + rz * mx; const l = Math.hypot(vx, vz); vx /= l; vz /= l;
-    const carry = mod.speed?.(), run = keys.has('ShiftLeft') || keys.has('ShiftRight') || touch.run, sp = carry ?? (run ? 3.2 : 2.0);
+    const carry = mod.speed?.(), run = keys.has('ShiftLeft') || keys.has('ShiftRight') || touch.run, sp = carry ?? (run ? 3.2 : 1.2); /* walk 1.2 m/s (60% of the earlier 2.0), run 3.2 */
     [local.x, local.z] = world.moveCircle(local.x + vx * sp * dt, local.z + vz * sp * dt, 0.36);
     local.r = Math.atan2(vx, vz); anim = run && !carry ? ANIM.run : ANIM.walk; local.act = 0;
   }
