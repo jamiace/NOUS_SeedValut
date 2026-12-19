@@ -5,6 +5,7 @@ public/assets/u/
 public/assets/chars/
 public/assets/env/
 public/assets/portraits/
+public/assets/props/
 # 本機 HTTPS 憑證與部署憑證
 key.pem
 cert.pem
