@@ -115,7 +115,7 @@ ${NL ? `  for (int i = 0; i < ${NL}; i++) {
     float NoL = clamp(dot(N, L), 0., 1.); if (att * NoL <= 0.) continue;
     if (i == 0 && uShK.x > 0. && uShL[0].w < .5) { float vs = shadowOf(tSh0, uShM[0], vW, sqrt(d2), uShK.x); att *= vs; so0 = (1. - vs) * sm * sa; } else if (i == 1 && uShK.y > 0. && uShL[1].w < .5) { float vs = shadowOf(tSh1, uShM[1], vW, sqrt(d2), uShK.y); att *= vs; so1 = (1. - vs) * sm * sa; }
     vec3 H = normalize(L + v); float NoH = clamp(dot(N, H), 0., 1.), LoH = clamp(dot(L, H), 0., 1.);
-    float dd = NoH * NoH * r2m1 + 1.00001, st = rough2 / (dd * dd * max(.1, LoH * LoH) * norm);
+    float dd = NoH * NoH * r2m1 + 1.00001, st = min(rough2 / (dd * dd * max(.1, LoH * LoH) * norm), 100.); /* URP clamps the specular term at 100 the same way, so a near light on a mirror-smooth surface cannot overflow the half-float buffer */
     col += (diff + spec * st) * uLCol[i] * (att * NoL);
   }` : ''}
   if (uShL[0].w > .5 && uShK.x > 0.) so0 = 1. - shadowOf(tSh0, uShM[0], vW, length(vW - uShL[0].xyz), uShK.x);
@@ -200,9 +200,9 @@ export class Stage {
   async load(name, onProgress) {
     this.name = name;
     let U = null; if (!RAW && self.DecompressionStream) { const r = await fetch(`${BASE}${name}.p.json`); if (r.ok) U = await r.json(); } // packed build (tools/pack.js)
-    this.U = U ??= await (await fetch(`${BASE}${name}.json`)).json();
+    this.U = U ??= await (async () => { const r = await fetch(`${BASE}${name}.json`); if (!r.ok) throw new Error(`${name}.json ${r.status}`); return r.json(); })();
     let td = 0; const prog = { bin: 0 }, report = () => onProgress?.(prog.bin * 0.6 + (this.pending.n ? td / this.pending.n : 1) * 0.3);
-    this.pending = { n: 0, done: () => { td++; report(); } };
+    this.pending = { n: 0, done: () => { td++; tLast = performance.now(); report(); } }; let tLast = performance.now();
     const binP = U.packed ? fetchGz(BASE + U.bin, U.binSize, f => { prog.bin = f; report(); }) : fetchBin(`${BASE}${name}.bin`, f => { prog.bin = f; report(); });
     const exr = new EXRLoader().setDataType(THREE.HalfFloatType);
     const irrP = U.lmraw ? fetchGz(BASE + U.lmraw.file, U.lmraw.w * U.lmraw.h * 4).then(b => { const t = new THREE.DataTexture(new Uint32Array(b), U.lmraw.w, U.lmraw.h, THREE.RGBFormat, THREE.UnsignedInt5999Type); t.internalFormat = 'RGB9_E5'; t.packed = true; return t; })
@@ -286,7 +286,9 @@ export class Stage {
     // ---- baked lighting ----
     const irr = await irrP; if (!RAW && !irr.packed) toRGB9E5(irr); if (!RAW) irr.onUpdate = () => { irr.image.data = null; irr.onUpdate = null; }; /* the GPU has it now */ irr.generateMipmaps = false; irr.minFilter = irr.magFilter = THREE.LinearFilter; irr.needsUpdate = true; S.tIrr.value = irr; this.disposables.push(irr);
     const equi = await probeP; this.equi = equi; this.buildProbes(PROBE_MODE);
-    while (td < this.pending.n) await new Promise(r => setTimeout(r, 50));
+    /* a texture whose loader never calls back (e.g. a KTX2 transcoder worker the OS killed for memory) fails the load after 90 s without any texture finishing (a slow 3G link can take a while over one large KTX2), so the player sees an error and a retry instead of a bar stuck at 90 % */
+    tLast = Math.max(tLast, performance.now() - 30000); /* the clock counts from when the stage data is in, so a slow bin download never eats into it */
+    while (td < this.pending.n) { if (performance.now() - tLast > 90000) throw new Error(`貼圖載入逾時（${td}/${this.pending.n}）`); await new Promise(r => setTimeout(r, 50)); }
     this.setMask(0); onProgress?.(1); return this;
   }
 

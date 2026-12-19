@@ -24,6 +24,7 @@ function connect(joinMsg) {
   ws.onclose = () => { if (me) { show('join'); $('#join-err').textContent = '與伺服器的連線中斷了，請重新加入。'; $('#hud').hidden = true; closeUI(); me = null; rtcClose(); } };
 }
 const send = m => ws?.readyState === 1 && ws.send(JSON.stringify(m));
+const okFetch = async u => { const r = await fetch(u); if (!r.ok) throw new Error(`${u} ${r.status}`); return r; };
 const act = (a, o = {}) => send({ t: 'act', a, ...o });
 voice.send = send;
 
@@ -35,7 +36,7 @@ const H = {
   intro: () => playIntro(),
   fade: () => { $('#fade').style.opacity = 1; closeUI(); },
   stage: m => enterStage(m),
-  st: m => { if (m.stage !== stage || loadingStage) return; st = m.st; mod?.apply(); renderHUD(); renderUI(); },
+  st: m => { if (m.stage !== stage) return; if (loadingStage) { lateSt = m.st; return; } /* kept for when the load is done */ st = m.st; mod?.apply(); renderHUD(); renderUI(); },
   pp: m => {
     serverOffset = m.now - Date.now();
     for (const [id, x, z, r, a, hand] of m.ps) { const av = world.avatars.get(id); if (!av) continue; av.hand = hand; if (id === me) { local.hand = hand; continue; } av.net(x, z); av.tr = r; av.setAnim(a); }
@@ -90,7 +91,7 @@ function renderLobby() {
 }
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function renderMates() { $('#mates').innerHTML = [...roster.values()].map(p => `<li data-id="${p.id}"><i></i><b>${esc(p.name)}${p.id === me ? '（你）' : ''}</b><em></em></li>`).join(''); }
-function leaveGame() { stage = null; st = null; mod = null; closeUI(); $('#hud').hidden = true; $('#result').hidden = true; $('#cine').hidden = true; $('#invite').hidden = true; $('#fade').style.opacity = 0; $('#whiteout').style.opacity = 0; for (const a of world.avatars.values()) a.dispose(); world.avatars.clear(); world.clearStage(); show('lobby'); }
+function leaveGame() { stageLoad++; loadingStage = false; $('#loading').hidden = true; /* a stage load still running is dropped */ stage = null; st = null; mod = null; closeUI(); $('#hud').hidden = true; $('#result').hidden = true; $('#cine').hidden = true; $('#invite').hidden = true; $('#fade').style.opacity = 0; $('#whiteout').style.opacity = 0; for (const a of world.avatars.values()) a.dispose(); world.avatars.clear(); world.clearStage(); show('lobby'); }
 
 // ================= HUD helpers =================
 function toast(text) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = text; const box = $('#toasts'); box.append(d); while (box.children.length > 4) box.firstChild.remove(); setTimeout(() => d.remove(), 5200); }
@@ -202,10 +203,10 @@ const MODS = {
           void main(){ vec2 u = vUv; float t = uTime;
             vec2 q = vec2(u.x * 3.2 + uSeed, u.y * 2.4 - t * .42);
             q += (vec2(fbm(q * .9 + vec2(0., t * .11)), fbm(q * .9 + vec2(5.2, -t * .09))) - .5) * (.9 + u.y * 1.4);
-            float n = fbm(q), rise = pow(1. - u.y, 1.5);
+            float n = fbm(q), rise = pow(max(1. - u.y, 0.), 1.5);
             float d = smoothstep(.44, .60, n + rise * .34 - .05); /* solid against the ice, breaking into separate wisps higher up */
-            float side = smoothstep(0., .22, u.x) * smoothstep(1., .78, u.x), foot = smoothstep(0., .05 + .08 * noise(vec2(u.x * 9. + uSeed, t * .3)), u.y);
-            gl_FragColor = vec4(vec3(.95, .97, 1.), d * side * foot * smoothstep(1., .82, u.y) * mix(.85, .93, rise) * uK * smoothstep(1., 4., vD)); }`; /* opacity 0.85 (thin, high) to 0.93 (against the ice); fades out within 4 m of the camera so the sheet never fills the screen when the camera is up against it */
+            float side = smoothstep(0., .22, u.x) * (1. - smoothstep(.78, 1., u.x)), foot = smoothstep(0., .05 + .08 * noise(vec2(u.x * 9. + uSeed, t * .3)), u.y);
+            gl_FragColor = vec4(vec3(.95, .97, 1.), clamp(d * side * foot * (1. - smoothstep(.82, 1., u.y)) * mix(.85, .93, rise) * uK * smoothstep(1., 4., vD), 0., 1.)); }`; /* with 4x MSAA an edge pixel is shaded at its centre, outside the sheet, so vUv runs past 1: pow(1 - u.y) of a negative base is NaN, which the bloom spread over the whole frame; max() keeps the base >= 0 (the smoothsteps are only rewritten with edge0 < edge1, as GLSL defines them) */ /* opacity 0.85 (thin, high) to 0.93 (against the ice); fades out within 4 m of the camera so the sheet never fills the screen when the camera is up against it */
         this.steamU = { uTime: { value: 0 }, uK: { value: 0 } }; const geo = new THREE.PlaneGeometry(w, h); geo.translate(0, h / 2, 0); world.stage.disposables.push(geo);
         this.steam = [0.2, 0.75].map((dz, i) => { const m = new THREE.ShaderMaterial({ uniforms: { ...this.steamU, uSeed: { value: i * 7.3 } }, vertexShader: 'varying vec2 vUv; varying float vD; void main(){ vUv = uv; vec4 mv = modelViewMatrix * vec4(position, 1.); vD = -mv.z; gl_Position = projectionMatrix * mv; }', fragmentShader: frag, transparent: true, depthWrite: false, side: THREE.DoubleSide });
           const pl = new THREE.Mesh(geo, m); pl.position.set(cx, 0.05, box.max.z + dz); pl.visible = false; pl.renderOrder = 5; pl.userData.noMirror = true; world.dyn.add(pl); world.stage.disposables.push(m); return pl; }); sfxLoad(SFX.melt); }
@@ -216,23 +217,26 @@ const MODS = {
       if (this.ice) { const k = 1 - st.melt; this.ice.visible = st.phase === 'frozen' || st.phase === 'melting'; this.ice.scale.set(1, 0.25 + 0.75 * k, 0.4 + 0.6 * k); }
       if (st.phase === 'open' && !this.opened) { this.opened = true; world.removeCollider('Ice'); world.removeCollider('Gate'); this.leaf.forEach(l => l && world.tween(l, 'position', { x: l.position.x + Math.sign(l.position.x) * 2.7 }, 2.2)); beep(120, 500, 0.06); }
       if (st.phase === 'melting' && !this.hiss) this.hiss = sfx(SFX.melt, 0.9); else if (st.phase !== 'melting' && this.hiss) { this.hiss(); this.hiss = null; }
-      const h = st.items.heater; this.glow.intensity = st.phase === 'melting' ? 26 : 0; this.glow.position.set(h.at[0], 0.8, h.at[1]);
+      const h = st.items.heater; this.glow.intensity = st.phase === 'melting' ? 26 : 0; this.glow.position.set(h.at[0], 1.4, h.at[1]); /* 0.6 m above the 0.79 m heater: three's falloff is clamped at 100x under 0.1 m, so a glow inside its own top face lit the heater 2600x and the bloom washed the whole screen out */
     },
     frame(dt) {
       $('#whiteout').style.opacity = 0.5;
       { const on = st.phase === 'melting'; const t = performance.now() / 1000, real = Math.min(0.5, t - (this.steamT || t)); this.steamT = t; this.steamK = Math.max(0, Math.min(1, (this.steamK || 0) + (on ? real / 0.8 : -real / 2.5))); const K = this.steamK;
         this.steamU.uTime.value = t % 1000; this.steamU.uK.value = K; for (const pl of this.steam) pl.visible = K > 0; }
       { const t = performance.now() / 1000, k = 0.18 + 0.82 * Math.pow(Math.max(0, Math.sin(t * 2.2)), 6); for (const q of this.beacons) { q.l.intensity = 5 * k; q.h.material.opacity = 0.2 + 0.8 * k; q.b.material.color.setRGB(0.25 + 0.75 * k, 0.03, 0.02); } }
+    },
+    /* after the avatars have moved and posed this frame, so a held item sits in this frame's hand, not the last one's */
+    post(dt) {
       for (const k in this.obj) { const o = this.obj[k], it = st.items[k]; if (!o) continue; const a = it.holder != null && av(it.holder);
         /* baked light holds only where it was baked: held or moved away, the prop fades to live light */
-        const pr = o.userData.propObj ??= o.children.find(c => c.userData.prop); if (pr?.userData.light) { const L = pr.userData.light, to = a || o.position.distanceTo(pr.userData.bakedAt) > 0.25 ? 1 : 0; L.value += (to - L.value) * Math.min(1, dt * 4); }
+        const pr = o.userData.propObj ??= o.children.find(c => c.userData.prop); if (pr?.userData.light) { const L = pr.userData.light, dy = o.rotation.y - pr.userData.bakedYaw, to = a || o.position.distanceTo(pr.userData.bakedAt) > 0.25 || Math.abs(Math.atan2(Math.sin(dy), Math.cos(dy))) > 0.05 ? 1 : 0; /* turned, the baked light and shade would face the wrong way */ L.value += (to - L.value) * Math.min(1, dt * 4); }
         /* who holds it changed: the new holder plays the pick-up (and turns to face it if it is me), the old one lets go */
-        if (this.holders[k] !== it.holder) { if (this.holders[k] != null) av(this.holders[k])?.drop(); if (a) { a.pickUp(k); if (it.holder === me) { local.r = Math.atan2(o.position.x - local.x, o.position.z - local.z); a.tr = local.r; } } this.holders[k] = it.holder; }
+        if (this.holders[k] !== it.holder) { const from = this.holders[k]; if (from != null) av(from)?.drop(); if (a && from != null) { a.take(k); o.userData.grabK = 0; } /* handed over: it slides from the giver's hand into the taker's */ else if (a) { a.pickUp(k); if (it.holder === me) { local.r = Math.atan2(o.position.x - local.x, o.position.z - local.z); a.tr = local.r; } } this.holders[k] = it.holder; }
         const pose = a ? a.itemPose(k, this.pose ??= { p: new THREE.Vector3(), q: new THREE.Quaternion() }) : null;
         if (a && pose) { /* in the hand; it slides there over the moment of the grab */ const g = o.userData.grabK = Math.min(1, (o.userData.grabK ?? 0) + dt / 0.15); o.position.lerp(this.pose.p, g < 1 ? g : 1); o.quaternion.slerp(this.pose.q, g < 1 ? g : 1); o.userData.yaw = a.r; }
         else if (a && pose === false) { const p = holdPos(a); o.position.set(p.x, 0.95, p.z); o.rotation.set(0, a.r, 0); }
         else { if (!a) { o.userData.grabK = 0; o.rotation.set(0, o.userData.yaw || 0, 0); } if (!a) { const B = pr?.userData.bakedAt, onBake = B && !it.placed && Math.abs(B.x - it.at[0]) < 0.01 && Math.abs(B.z - it.at[1]) < 0.01; /* at its start spot it stands on the ground measured there (shed floors are 0.095 m up) */
-          o.position.set(it.at[0], onBake ? B.y : it.placed ? 0 : (o.userData.home.x === it.at[0] ? o.userData.home.y : 0.02), it.at[1]); } } }
+          o.position.set(it.at[0], onBake ? B.y : o.userData.home.x === it.at[0] && o.userData.home.z === it.at[1] ? o.userData.home.y : world.groundAt(it.at[0], it.at[1]), it.at[1]); if (onBake) o.rotation.set(0, o.userData.yaw = pr.userData.bakedYaw, 0); /* back on its start spot (the server returns items there) it stands as it was baked */ } } }
     },
     hud() { const ph = st.phase; objective('S1', '冰封入口', '想辦法進入種子庫。', [['大門 Door', { frozen: 'Frozen 冰封', melting: `Melt 融冰 ${Math.round(st.melt * 100)}%`, melted: '冰退了，待開門', open: 'Open 已開啟' }[ph], ph === 'open' ? 'ok' : 'warn'], ...(ph === 'melted' ? [['左側 Left', st.sides.left ? roster.get(st.sides.left)?.name : '— 空位'], ['右側 Right', st.sides.right ? roster.get(st.sides.right)?.name : '— 空位']] : []), ...(ph === 'open' ? [['全隊到門口集合', '→', 'ok']] : [])]); },
     list() {
@@ -380,19 +384,31 @@ const MODS = {
 };
 
 // ================= stage flow =================
-async function enterStage(m) {
-  loadingStage = true; closeUI(); $('#cine').hidden = true; cineQuiet(0.8); stage = m.stage; st = m.st; solo = m.solo; for (const a of world.avatars.values()) a.drop(); /* nobody carries an S1 item into the next stage */
-  show('none'); $('#hud').hidden = false; $('#loading').hidden = false; $('#timer').hidden = true; $('#whiteout').style.opacity = 0; stopProgress();
-  stagesData = stagesData || await (await fetch('data/stages.json')).json();
-  if (!Object.keys(crops).length) for (const c of await (await fetch('data/crops.json')).json()) crops[c.id] = c;
-  for (const a of world.avatars.values()) a.dispose(); world.avatars.clear();
-  await world.loadStage(stage, stagesData[stage], f => $('#loading .bar i').style.width = `${Math.round(f * 100)}%`);
-  for (const p of roster.values()) { const a = new Avatar(world, { ...p, local: p.id === me }); world.avatars.set(p.id, a); }
-  local.x = m.spawn[0]; local.z = m.spawn[1]; local.r = Math.PI; local.hand = null; av(me)?.place(local.x, local.z, local.r);
-  world.cam.yaw = 0; world.cam.pitch = 0.36;
-  await Promise.race([Promise.all([...world.avatars.values()].map(a => a.ready)), new Promise(r => setTimeout(r, 15000))]);
-  mod = MODS[stage]; mod.setup(); loadingStage = false; mod.apply(); renderHUD();
-  $('#loading').hidden = true; $('#fade').style.opacity = 0;
+/* stage loads run one after another; a load that a newer stage message overtook stops at its next await, so two loads never build the scene at once.
+   Any failure (a fetch, a decode, out of memory) shows on the loading screen with a retry instead of leaving the bar frozen */
+let stageLoad = 0, stageBusy = Promise.resolve(), lateSt = null;
+function enterStage(m) { const my = ++stageLoad, prev = stageBusy; stageBusy = (async () => { await prev; if (my === stageLoad) await loadStageNow(m, my); })(); return stageBusy; }
+async function loadStageNow(m, my) { const cur = () => my === stageLoad;
+  loadingStage = true; closeUI(); $('#cine').hidden = true; cineQuiet(0.8); stage = m.stage; st = m.st; lateSt = null; solo = m.solo; for (const a of world.avatars.values()) a.drop(); /* nobody carries an S1 item into the next stage */
+  show('none'); $('#hud').hidden = false; $('#loading').hidden = false; $('#loading').classList.remove('fail'); $('#loading span').textContent = '載入場景…'; $('#timer').hidden = true; $('#whiteout').style.opacity = 0; stopProgress();
+  try {
+    stagesData = stagesData || await (await okFetch('data/stages.json')).json();
+    if (!Object.keys(crops).length) for (const c of await (await okFetch('data/crops.json')).json()) crops[c.id] = c;
+    if (!cur()) return;
+    for (const a of world.avatars.values()) a.dispose(); world.avatars.clear();
+    await world.loadStage(stage, stagesData[stage], f => { if (cur()) $('#loading .bar i').style.width = `${Math.round(f * 100)}%`; });
+    if (!cur()) return;
+    for (const p of roster.values()) { const a = new Avatar(world, { ...p, local: p.id === me }); world.avatars.set(p.id, a); }
+    local.x = m.spawn[0]; local.z = m.spawn[1]; local.r = Math.PI; local.hand = null; av(me)?.place(local.x, local.z, local.r);
+    world.cam.yaw = 0; world.cam.pitch = 0.36;
+    await Promise.race([Promise.all([...world.avatars.values()].map(a => a.ready)), new Promise(r => setTimeout(r, 15000))]);
+    if (!cur()) return;
+    if (lateSt) { st = lateSt; lateSt = null; } /* the newest state the server sent while this loaded */
+    mod = MODS[stage]; mod.setup(); loadingStage = false; mod.apply(); renderHUD();
+    $('#loading').hidden = true; $('#fade').style.opacity = 0;
+  } catch (e) { if (!cur()) return; console.error('stage load failed', e);
+    const L = $('#loading'), sp = L.querySelector('span'); L.classList.add('fail'); sp.textContent = `場景載入失敗：${e?.message || e}`;
+    const b = document.createElement('button'); b.className = 'btn'; b.type = 'button'; b.textContent = '重試'; b.onclick = () => { if (cur()) enterStage(m); }; sp.append(document.createElement('br'), b); }
 }
 const _st = H.st; H.st = m => { _st(m); mod?.onState?.(); };
 
@@ -429,6 +445,7 @@ function loop(t) {
   mod.frame?.(dt);
   world.update(dt, local);
 }
+world.afterAvatars = d => { if (mod && !loadingStage) mod.post?.(d); };
 requestAnimationFrame(loop);
 
 // ================= cinematics =================

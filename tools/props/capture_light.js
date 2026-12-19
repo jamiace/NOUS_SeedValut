@@ -72,7 +72,9 @@ const out = process.argv[2] || 'build/props/light_S1.json', N = +(process.argv[3
       for (const pr of probes) pr.vis = vis(new THREE.Vector3(...pr.p));
       out.push({ item: k, at: o.position.toArray().map(v => +v.toFixed(4)), yaw: +o.rotation.y.toFixed(4), min: box.min.toArray(), max: box.max.toArray(), probes, floor: { p: floor.toArray().map(v => +v.toFixed(4)), B, vis: vis(floor.clone().setY(floor.y + 0.1)) } });
     }
-    hidden.forEach(o => o.visible = true); return { items: out, lamps };
+    /* realtime lights as the stage shader lights the floor with them (bollards, fixtures): their shadow of the prop goes into its ground shadow */
+    const rtL = w.stage.lights.filter(l => l.on && l.intensity > 0 && !l.grid).map(l => ({ p: l.p.toArray(), c: [l.color.r * l.intensity, l.color.g * l.intensity, l.color.b * l.intensity], range: l.range, dir: l.dir.toArray(), add: l.add }));
+    hidden.forEach(o => o.visible = true); return { items: out, lamps, realtime: rtL };
   }, N);
   fs.writeFileSync(out, JSON.stringify({ stage: 'S1', size: N, ...res }, null, 1));
   for (const it of res.items) console.log(it.item, it.at.join(','), 'floor B', it.floor.B.join('/'), 'lamps seen', it.floor.vis.reduce((a, b) => a + b), it.probes.map(q => q.vis.reduce((a, b) => a + b)).join(','), 'DC', it.probes.map(q => q.sh[0].map(v => (v * 0.282).toFixed(2)).join('/')).join('  '));

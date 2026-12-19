@@ -21,8 +21,11 @@ uniform float uP11, uNear, uFar; uniform vec2 uRes; uniform vec4 uSsr; varying v
 vec3 scenePoint(vec2 uv, float raw) { vec4 h = uInvVP * vec4(uv * 2. - 1., raw * 2. - 1., 1.); return h.xyz / h.w; }
 float eyeDepth(float raw) { return 2. * uNear * uFar / (uFar + uNear - (raw * 2. - 1.) * (uFar - uNear)); }
 vec3 at(vec2 uv) { return scenePoint(uv, texture2D(tDepth, uv).r); }
+/* a NaN or Inf in the scene buffer (a shader dividing by ~0, a half-float overflow) would be smeared over the whole frame by the bloom: this is the first pass that reads the
+   buffer, so it zeroes NaN/Inf here by their bit pattern (compilers may fold isnan away) and caps the rest at the half-float range. texelFetch: a filtered read would mix an Inf into its neighbours */
+vec3 finite(vec3 c) { bvec3 bad = equal(floatBitsToUint(c) & 0x7f800000u, uvec3(0x7f800000u)); return mix(min(c, vec3(6e4)), vec3(0.), bad); } /* the bvec mix selects per component, no arithmetic: NaN * 0 would still be NaN */
 void main() {
-  vec2 uv = vUv; vec4 src = texture2D(tColor, uv); float raw = texture2D(tDepth, uv).r; vec3 pos = scenePoint(uv, raw);
+  vec2 uv = vUv; vec4 src = texelFetch(tColor, ivec2(gl_FragCoord.xy), 0); src.rgb = finite(src.rgb); float raw = texture2D(tDepth, uv).r; vec3 pos = scenePoint(uv, raw);
   if (uPower.w > .5 && uPower.x < .5) { gl_FragColor = src; return; }
   vec3 ray = normalize(pos - uCam); float len = min(24., length(pos - uCam));
   vec3 n = vec3(0.);
@@ -42,7 +45,7 @@ void main() {
   if (abs(pos.y) < .031 && n.y > .79 && uRefl > .5) { // mirror image of the scene below the floor plane: fixtures and off-screen lights included
     vec4 h = uReflVP * vec4(pos.x, 0., pos.z, 1.); vec2 suv = h.xy / h.w * .5 + .5;
     float gloss = smoothstep(uSsr.x, uSsr.y, src.a), g = 1. - clamp(-ray.y, 0., 1.), blur = (1. - src.a) * uSsr.z * .3 / max(1., len * .25);
-    vec3 refl = vec3(0.); for (int s = 0; s < 16; s++) { float an = (float(s) + jitter) * 2.39996, rr = sqrt((float(s) + .5) / 16.); refl += min(texture2D(tRefl, clamp(suv + vec2(cos(an) * uRes.y / uRes.x, sin(an)) * blur * rr, 0., 1.)).rgb, vec3(8.)); }
+    vec3 refl = vec3(0.); for (int s = 0; s < 16; s++) { float an = (float(s) + jitter) * 2.39996, rr = sqrt((float(s) + .5) / 16.); refl += min(finite(texture2D(tRefl, clamp(suv + vec2(cos(an) * uRes.y / uRes.x, sin(an)) * blur * rr, 0., 1.)).rgb), vec3(8.)); }
     src.rgb = mix(src.rgb, refl / 16., uSsr.w * gloss * g * g * (1. - smoothstep(16., 22., len)));
   }
   float stepLength = len / 12.; vec3 sum = vec3(0.);
@@ -90,6 +93,13 @@ export function textSprite(text, { color = '#e8f1f3', bg = 'rgba(11,22,28,.82)',
 
 // The app's own frame: on a phone held upright the page is turned a quarter by CSS (html.rot), so its width is the viewport's height and pointer deltas turn with it.
 export const view = { rot: false, get w() { return this.rot ? innerHeight : innerWidth; }, get h() { return this.rot ? innerWidth : innerHeight; }, d(dx, dy) { return this.rot ? [dy, -dx] : [dx, dy]; } };
+/* baked lamps (vault.js shadowOnly) are listed in Cycles-derived units: tools/props/bake_light.mjs found the stage lightmaps hold about 1.09 x intensity / d² of them
+   (3.44 / π), the same scale the shader gives a realtime light (intensity × attenuation), so this puts both kinds on one footing when picking shadow casters */
+const BAKED_LAMP = 1.09;
+/* the same fit gave the bake's directional light a scale of 0 (it adds next to nothing to the lightmaps where it was measured), so the sky throws no character shadow; only the lamps do */
+const BAKED_SUN = 0;
+/* three's own materials (characters, props) write half-float colour too: cap them below the half-float maximum so a hot specular highlight stays a highlight and never becomes Inf */
+THREE.ShaderChunk.opaque_fragment = 'outgoingLight = min(outgoingLight, vec3(6e4));\n' + THREE.ShaderChunk.opaque_fragment;
 export class World {
   constructor(canvas) {
     const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
@@ -135,7 +145,7 @@ export class World {
   // ---------- stage ----------
   async loadStage(name, data, onProgress) {
     this.clearStage(); this.name = name; this.data = data;
-    const st = await new Stage(this.renderer).load(name, onProgress); this.stage = st; const U = st.U;
+    const st = new Stage(this.renderer); try { await st.load(name, onProgress); } catch (e) { try { st.dispose(); } catch (_) { /* half-built: dispose what it holds */ } throw e; } /* a failed load frees what it built, so a retry on a phone short of memory does not stack a second copy */ this.stage = st; const U = st.U;
     this.noMirror = this.noMirrorAll || name === 'S1'; // S1 is snow: no floor reflection pass (art direction)
     this.stageRoot = st.root; this.scene.add(st.root); this.scene.background = st.background;
     const g = U.grade, ca = g.ColorAdjustments || {}, u = this.grade.material.uniforms;
@@ -145,6 +155,8 @@ export class World {
     await this.loadLut(name);
     this.hemi.color.copy(st.ambient[0]); this.hemi.groundColor.copy(st.ambient[2]); this.hemi.intensity = Math.PI;
     this.colliders = data.colliders.map(c => this.mkCollider(c.n, c.p[0], c.p[2], c.d[0], c.d[2], c.yaw, c.p[1] - c.d[1] / 2, c.p[1] + c.d[1] / 2));
+    /* the floors one can stand on (shed floors, 0.094 m): they are in the scene's own collider list, not in stages.json, which keeps only what blocks walking */
+    this.floors = (st.U?.colliders || []).filter(c => c.active !== false && !c.trigger && c.p[1] + c.d[1] / 2 <= 0.3).map(c => this.mkCollider(c.n, c.p[0], c.p[2], c.d[0], c.d[2], c.yaw, c.p[1] - c.d[1] / 2, c.p[1] + c.d[1] / 2));
     this.lampT = 0;
   }
   async loadLut(name) { // 3D LUT strip: column = B*n + R, row = G (top row = brightest)
@@ -159,7 +171,7 @@ export class World {
   setCircuits(on) { if (!this.stage) return; let m = 0; for (let c = 1; c <= 6; c++) if (on(c)) m |= 1 << (c - 1); this.stage.setMask(m); this.lampT = 0; }
   clearStage() {
     if (this.stage) { this.scene.remove(this.stage.root); this.stage.dispose(); }
-    this.stage = null; this.stageRoot = null; this.dyn.clear(); this.pivots = new Map(); this.colliders = []; this.tweens = []; this.markers = []; this.lampGate = () => true;
+    this.stage = null; this.stageRoot = null; this.dyn.clear(); this.pivots = new Map(); this.colliders = []; this.floors = []; this.tweens = []; this.markers = []; this.lampGate = () => true;
     this.pool?.forEach(p => p.intensity = 0); this.spots?.forEach(p => p.intensity = 0); this.scene.environment = null;
   }
   mkCollider(n, x, z, w, d, yaw = 0, y0 = 0, y1 = 3) { const a = yaw * Math.PI / 180; return { n, x, z, hw: w / 2, hd: d / 2, c: Math.cos(a), s: Math.sin(a), y0, y1 }; }
@@ -194,12 +206,15 @@ export class World {
     }
     return [x, z];
   }
+  /* top of the floor boxes under x, z (the shed floors stand 0.094 m proud of the snow); 0 on open ground */
+  groundAt(x, z) { let g = 0; for (const b of this.floors || []) { const dx = x - b.x, dz = z - b.z, lx = dx * b.c - dz * b.s, lz = dx * b.s + dz * b.c; if (Math.abs(lx) <= b.hw && Math.abs(lz) <= b.hd) g = Math.max(g, b.y1); } return g; }
   blocked(x, y, z) { for (const b of this.colliders) { if (y < b.y0 || y > b.y1) continue; const dx = x - b.x, dz = z - b.z; const lx = dx * b.c - dz * b.s, lz = dx * b.s + dz * b.c; if (Math.abs(lx) < b.hw + 0.2 && Math.abs(lz) < b.hd + 0.2) return true; } return false; }
 
   // ---------- frame ----------
   update(dt, focus) {
     const t = performance.now() / 1000, st = this.stage, cam = this.camera;
     for (const a of this.avatars.values()) a.update(dt);
+    this.afterAvatars?.(dt); /* things that follow a hand (held items) are placed here, once this frame's pose is in */
     this.tweens = this.tweens.filter(w => { w.t = Math.min(1, w.t + dt / w.sec); const e = w.t * w.t * (3 - 2 * w.t); for (const k in w.to) w.obj[w.prop][k] = w.from[k] + (w.to[k] - w.from[k]) * e; return w.t < 1; });
     for (const m of this.markers) if (m.visible) { m.position.y = m.userData.base + Math.sin(t * 2.4 + m.position.x) * 0.07; m.rotation.y = t * 1.5; }
     if (focus) {
@@ -228,23 +243,37 @@ export class World {
     if (this.bloom.strength > 0 && !this.noBloom) this.bloom.render(r, null, this.rtB, dt, false);
     r.setRenderTarget(null); this.grade.render(r); if (this.perf) this.perf.end(r);
   }
-  /* which lights throw the character shadows: up to two realtime lights that put the most light on the characters, else one of the baked-light sources (a light keeps its place unless clearly beaten, so shadows do not flicker between fixtures) */
-  pickShadowLights(dt) { const st = this.stage, As = [...this.avatars.values()].filter(a => a.group.visible && a.model), v = new THREE.Vector3(); st.shLights = [null, null]; if (this.noShadow || !As.length) { this.shPick = [null, null]; return; }
+  /* which lights throw the character shadows: the two that put the most light on the characters, realtime or baked alike (a light keeps its place unless clearly beaten, so shadows do not flicker between fixtures).
+     A light only counts on the part of the body it can see past the stage's collision boxes (shed walls and roofs, the gate building), so a lamp behind a wall or the sky under a roof throws nothing */
+  pickShadowLights(dt) { const st = this.stage, As = [...this.avatars.values()].filter(a => a.group.visible && a.model), v = new THREE.Vector3(); st.shLights = [null, null]; if (this.noShadow || !As.length) { this.shPick = [null, null]; this.shJobs = null; return; }
     const mid = new THREE.Vector3(); for (const a of As) mid.add(v.set(a.x, 0.95, a.z)); mid.multiplyScalar(1 / As.length);
-    /* score = light put on the characters; a directional light sits 40 m up its beam from them, so its shadow keeps one fixed direction */
+    const S = st.shared, dkH = S.uDarkH?.value, dkC = S.uDarkC?.value, inDark = p => dkH && dkH.x > 0 && Math.abs(p.x - dkC.x) < dkH.x + 0.5 && Math.abs(p.y - dkC.y) < dkH.y + 0.5 && Math.abs(p.z - dkC.z) < dkH.z + 0.5;
+    /* score = light put on the characters (the local player's own counts three times: the shadows you look at are mostly your own); a directional light sits 40 m up its beam */
     const score = l => { if (l.sun) l.p.copy(mid).addScaledVector(l.d, -40); const rg = l.sun ? 60 : l.range * (l.grid ? st.reach : 1); let sc = 0; const near = [];
-      for (const a of As) { v.set(l.p.x - a.x, l.p.y - 0.9, l.p.z - a.z); const d2 = v.lengthSq(), f = d2 / (rg * rg); if (f >= 1.2) continue; near.push(a); if (f >= 1) continue; const sm = (1 - f * f) ** 2; v.multiplyScalar(1 / Math.sqrt(d2)); const sa = Math.min(1, Math.max(0, (l.dir.x * v.x + l.dir.y * v.y + l.dir.z * v.z) * l.dir.w + l.add)); sc += l.sun ? 1 : sm * sa * sa / Math.max(d2, 0.3); }
-      return [sc * l.intensity * (0.2126 * l.color.r + 0.7152 * l.color.g + 0.0722 * l.color.b) * (this.shPick.includes(l) ? 1.3 : 1), l, near, rg]; };
-    const scored = [], dyn = [], fixed = [];
-    for (const l of st.lights) { if (!l.on || !(l.intensity > 0) || l.p.y <= 0.3) { l.shK = 0; continue; } const t = score(l); if (t[0] > 0.02) { scored.push(t); dyn.push(t); } else if (this.shPick.includes(l) && l.shK > 0) scored.push(t); else l.shK = 0; }
-    for (const l of st.shadowOnly || []) { const t = score(l); if (t[0] > 0 && (l.sun || l.p.y > 0.3)) { scored.push(t); fixed.push(t); } else if (this.shPick.includes(l) && l.shK > 0) scored.push(t); else l.shK = 0; }
-    /* realtime lights that reach the characters set the shadow direction; where none does, the strongest of the lights the bake was made with throws one fixed shadow */
-    const byScore = (a, b) => b[0] - a[0]; dyn.sort(byScore); fixed.sort(byScore); const top = (dyn.length ? dyn.slice(0, 2) : fixed.slice(0, 1)).map(t => t[1]), next = [null, null], fade = dt * 5;
+      for (const a of As) { v.set(l.p.x - a.x, l.p.y - 0.9, l.p.z - a.z); const d2 = v.lengthSq(), f = d2 / (rg * rg); if (f >= 1.2) continue; near.push(a); if (f >= 1) continue; const sm = (1 - f * f) ** 2; v.multiplyScalar(1 / Math.sqrt(d2)); const sa = Math.min(1, Math.max(0, (l.dir.x * v.x + l.dir.y * v.y + l.dir.z * v.z) * l.dir.w + l.add)); sc += (a.local ? 3 : 1) * (l.sun ? 1 : sm * sa * sa / Math.max(d2, 0.3)); }
+      return [sc * l.intensity * (l.shadowOnly ? (l.sun ? BAKED_SUN : BAKED_LAMP) : 1) * (0.2126 * l.color.r + 0.7152 * l.color.g + 0.0722 * l.color.b) * (this.shPick.includes(l) ? 1.3 : 1), l, near, rg]; };
+    const scored = [], cand = [], rt = (st.lights || []).filter(l => l.on && l.intensity > 0);
+    for (const l of st.lights) { if (!l.on || !(l.intensity > 0) || l.p.y <= 0.3) { l.shK = 0; continue; } const t = score(l); if (t[0] > 0.02) { scored.push(t); cand.push(t); } else if (this.shPick.includes(l) && l.shK > 0) scored.push(t); else l.shK = 0; }
+    /* baked lamps: not the ones in a dead zone (their lamps are out), not one that sits on a realtime light (the bollards are both, and would throw the same shadow twice) */
+    for (const l of st.shadowOnly || []) { const dup = !l.sun && rt.some(r => (r.p.x - l.p.x) ** 2 + (r.p.z - l.p.z) ** 2 < 0.25), t = score(l);
+      if (t[0] > 0 && (l.sun || l.p.y > 0.3) && !dup && !inDark(l.p)) { scored.push(t); cand.push(t); } else if (this.shPick.includes(l) && l.shK > 0) scored.push(t); else l.shK = 0; }
+    /* occlusion only for the strongest few (it is the costly part): knee, chest and head of each character, each a segment to the light */
+    const byScore = (a, b) => b[0] - a[0]; cand.sort(byScore); const top6 = cand.slice(0, 6); for (const t of top6) t[0] *= this.lightSees(t[1], t[2].length ? t[2] : As);
+    const all = top6.sort(byScore), top = all.filter((t, i) => i < 2 && t[0] > 0 && t[0] >= all[0][0] * 0.08).map(t => t[1]), next = [null, null], fade = dt * 5;
     /* a slot keeps its light while that light is still among the top two, or until its shadow has faded out; only then does a new light take the slot and fade in (no shadow pops off when the lights trade places) */
     this.shPick.forEach((l, i) => { if (!l) return; const t = scored.find(s => s[1] === l); if (!t) { l.shK = 0; return; } if (top.includes(l)) l.shK = Math.min(1, (l.shK || 0) + fade); else if ((l.shK = (l.shK || 0) - fade) <= 0) { l.shK = 0; return; } next[i] = t; });
     for (const l of top) if (!next.some(t => t && t[1] === l)) { const i = next.indexOf(null); if (i < 0) break; l.shK = Math.min(1, fade); next[i] = scored.find(s => s[1] === l); }
     for (const t of scored) if (!next.includes(t)) t[1].shK = 0;
     this.shJobs = next; this.shPick = next.map(t => t && t[1]); next.forEach((t, i) => { if (t) st.shLights[i] = t[1]; }); }
+  /* share of the characters' knee / chest / head points that see light l past the collision boxes (slab test against each box, turned about y; the last 0.3 m at the lamp is skipped, lamps sit in their own fixture's box) */
+  lightSees(l, As) { let seen = 0, n = 0;
+    for (const a of As) for (const y of [0.5, 1.1, 1.6]) { n++; const x0 = a.x, z0 = a.z; let dx, dy, dz; if (l.sun) { dx = -l.d.x * 40; dy = -l.d.y * 40; dz = -l.d.z * 40; } else { dx = l.p.x - x0; dy = l.p.y - y; dz = l.p.z - z0; }
+      const L = Math.hypot(dx, dy, dz), t1 = l.sun ? 1 : Math.max(0, 1 - 0.3 / L); if (!this.segFree(x0, y, z0, dx, dy, dz, t1)) continue; seen++; }
+    return n ? seen / n : 0; }
+  segFree(x0, y0, z0, dx, dy, dz, t1) { for (const b of this.colliders) { let lo = 0.0001, hi = t1;
+      const sl = (o, d, mn, mx) => { if (Math.abs(d) < 1e-9) return o > mn && o < mx; let ta = (mn - o) / d, tb = (mx - o) / d; if (ta > tb) [ta, tb] = [tb, ta]; if (ta > lo) lo = ta; if (tb < hi) hi = tb; return lo < hi; };
+      if (!sl(y0, dy, b.y0, b.y1)) continue; const px = x0 - b.x, pz = z0 - b.z, lx = px * b.c - pz * b.s, lz = px * b.s + pz * b.c, ldx = dx * b.c - dz * b.s, ldz = dx * b.s + dz * b.c;
+      if (sl(lx, ldx, -b.hw, b.hw) && sl(lz, ldz, -b.hd, b.hd)) return false; } return true; }
   renderShadows() { const st = this.stage, r = this.renderer, S = st.shared, cam = this.shCam, c = new THREE.Vector3(), v = new THREE.Vector3(); S.tSh0.value = this.shRT[0].texture; S.tSh1.value = this.shRT[1].texture; if (!this.shJobs) return;
     const bg = this.scene.background, col = r.getClearColor(new THREE.Color()), al = r.getClearAlpha(); let drew = false;
     this.shJobs.forEach((t, i) => { if (!t || !t[2].length) return; const [, l, near, rg] = t; c.set(0, 0, 0); for (const a of near) c.add(v.set(a.x, 0.95, a.z)); c.multiplyScalar(1 / near.length);
@@ -313,7 +342,7 @@ export function loadProp(name) {
   return propCache.get(name).then(s => { const o = s.clone(); o.userData.prop = name; o.traverse(m => m.layers.enable(1));
     /* baked props (tools/props/bake_light.mjs) carry the stage's light where they were placed: _baked.rgb = irradiance there, .a = how open each point is.
        In place they use that; once picked up or moved (uMoved → 1) they take the live ambient light like the characters, darkened by the same occlusion */
-    if (s.userData.baked) { const U = { uMoved: { value: 0 } }; o.userData.light = U.uMoved; o.userData.bakedAt = new THREE.Vector3(...s.userData.baked.at);
+    if (s.userData.baked) { const U = { uMoved: { value: 0 } }; o.userData.light = U.uMoved; o.userData.bakedAt = new THREE.Vector3(...s.userData.baked.at); o.userData.bakedYaw = s.userData.baked.yaw ?? 0;
       o.traverse(m => { if (m.isMesh && m.geometry.attributes._baked) { m.material = m.material.clone(); bakedLight(m.material, U); } }); }
     return o; });
 }
@@ -347,9 +376,12 @@ export class Avatar {
   net(x, z) { this.tx = x; this.tz = z; const b = this.buf; b.push({ t: performance.now(), x, z }); if (b.length > 8) b.shift(); }
   setAnim(code) { this.want = code; if (code !== ANIM.walk && code !== ANIM.run) this.play(code); }
   /* this avatar picked up item k: the pick clip plays (walking cuts it short), then the arms keep the hold pose */
-  pickUp(k) { const e = this.carry?.[k]; this.holding = k; this.holdW = 0; if (!e?.pick) return; this.picking = { k, e, t: 0 };
+  pickUp(k) { const e = this.carry?.[k]; this.holding = k; this.holdW = 0; this.letGo = null; if (!e?.pick) return; this.picking = { k, e, t: 0 };
     const prev = this.actions?.[this.anim]; e.pick.reset().setEffectiveWeight(1).setEffectiveTimeScale(1).fadeIn(0.2).play(); if (prev) prev.fadeOut(0.2); this.anim = -1; }
-  drop() { this.holding = null; this.endPick(); }
+  /* handed over by a teammate: straight into the hold pose, no stoop to the floor */
+  take(k) { this.endPick(); this.holding = k; this.holdW = 0; this.letGo = null; }
+  /* let go: the arms ease out of the hold pose over 0.2 s instead of snapping back to the clip */
+  drop() { const k = this.holding, w = this.picking ? 0 : this.holdW || 0; this.holding = null; this.endPick(); this.letGo = k && w > 0 ? { k, w } : null; }
   endPick() { const P = this.picking; if (!P) return; this.picking = null; if (P.t >= P.e.dur) this.holdW = 1; /* the clip ends in the hold pose */ P.e.pick.fadeOut(0.25); this.anim = -1; this.play(this.want); }
   /* where the carried item is (world position + rotation), or null while it still lies where it was */
   itemPose(k, out) {
@@ -379,6 +411,7 @@ export class Avatar {
     this.mixer?.update(dt);
     /* carrying: the arms stay in the hold pose over whatever the body plays */
     const h = this.holding && !this.picking && this.carry?.[this.holding]?.hold; if (h) { this.holdW = Math.min(1, (this.holdW || 0) + dt / 0.2); for (const [b, q] of h) b.quaternion.slerp(q, this.holdW); }
+    else if (this.letGo) { const L = this.letGo, h2 = this.carry?.[L.k]?.hold; L.w -= dt / 0.2; if (!h2 || L.w <= 0) this.letGo = null; else for (const [b, q] of h2) b.quaternion.slerp(q, L.w); }
   }
   dispose() { this.world.scene.remove(this.group); }
 }
