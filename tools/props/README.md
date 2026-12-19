@@ -30,6 +30,22 @@ npm i --prefix <某個資料夾> @gltf-transform/core @gltf-transform/extensions
 GT_MODULES=<某個資料夾>/node_modules node tools/props/build.mjs <素材資料夾> build/props
 ```
 
+## 烘焙光照（和場景一致）
+
+場景的光照是使用者提供的 Unity 烘焙好的光照圖，物品沒有在裡面，所以另外烘：
+
+1. `node tools/preview.js` 開著，把剛產生的模型放進 `build/asset_cache/assets/props/`
+2. `node tools/props/capture_light.js build/props/light_S1.json 32`：在遊戲裡（S1，單人）擷取每個物品起始位置的光照
+   - 量出物品底下真正的地面高度（工棚地板是 0.095 m，不是 0）
+   - 物品外框八個角各拍一張立方體環境圖（場景照遊戲畫面的線性亮度），轉成 L2 球諧
+   - 烘焙用燈（group 04，遊戲裡不畫，但它們的直射光在光照圖裡）每個探針看不看得到
+   - 地板的光照圖值，用來校正燈的強度
+3. `GT_MODULES=… node tools/props/bake_light.mjs build/props/light_S1.json build/props build/props_baked`：
+   每個頂點烘進「照度 + 自我遮蔽」（屬性 `_BAKED`），含燈的直射光和物品自己的陰影；燈的強度比例由四個地板點用最小平方法解出（目前 3.44，四點誤差都在 10% 左右）
+4. 部署 `build/props_baked/*.glb` 到 `site/assets/props/`
+
+遊戲裡物品在起始位置時用烘焙的光照，被拿起或移開後漸變成和角色一樣的即時環境光（仍乘上遮蔽）。物品的起始位置或場景光照改了就要重烘。
+
 預覽：`node tools/preview.js`，開 `http://localhost:8090/lab/props.html`，主控台 `await props.shot('heater', [1, 0.8, 1.2], 1)`。
 
 換了模型的形狀之後，要回 `tools/charanim/items.js` 調整握點和姿勢，重新烘焙角色動作（見 `tools/charanim/README.md`）；動作實驗室會直接載入這些模型。

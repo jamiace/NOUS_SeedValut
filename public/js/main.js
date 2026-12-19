@@ -178,9 +178,9 @@ const MODS = {
   S1: {
     setup() {
       this.obj = { heater: world.pivot('Heater'), crowbar: world.pivot('Crowbar'), shovel: world.pivot('rusted_spade') }; this.holders = {};
-      const g = new THREE.Group(); g.userData.home = new THREE.Vector3(-12, 0.5, 9); world.dyn.add(g); this.obj.blanket = g;
+      const g = new THREE.Group(); g.userData.home = new THREE.Vector3(-12, 0.095, 9); /* on the shed floor */ world.dyn.add(g); this.obj.blanket = g;
       /* the detailed props (tools/props) take the place of the stage's own low-poly heater, crowbar and spade; until one has loaded the old mesh stays */
-      { const sg = world.stage; for (const k in this.obj) { const o = this.obj[k]; if (!o) continue; loadProp(k).then(m => { if (world.stage !== sg) return; for (const c of [...o.children]) c.visible = false; o.add(m); }).catch(e => { console.warn('prop', k, e); if (k === 'blanket') o.add(new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.16, 0.42).translate(0, 0.08, 0), new THREE.MeshStandardMaterial({ color: 0xb5562e, roughness: 0.95 }))); }); } }
+      { const sg = world.stage; for (const k in this.obj) { const o = this.obj[k]; if (!o) continue; o.userData.item = k; loadProp(k).then(m => { if (world.stage !== sg) return; for (const c of [...o.children]) c.visible = false; o.add(m); }).catch(e => { console.warn('prop', k, e); if (k === 'blanket') o.add(new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.16, 0.42).translate(0, 0.08, 0), new THREE.MeshStandardMaterial({ color: 0xb5562e, roughness: 0.95 }))); }); } }
       this.ice = world.pivot('WinterSeal'); this.leaf = [world.pivot('LeafL'), world.pivot('LeafR')]; this.opened = false;
       /* roofs of the three work sheds, and the shutter header over each open front (2.53–3.82 m, measured from S1.bin): above head height, so they stop the camera and never the players */
       [[-12.68, -3.43, 58], [12.68, -3.43, -58], [-12.0, 9.0, 116]].forEach(([x, z, yaw], i) => { const a = yaw * Math.PI / 180; world.addCollider('ShedRoof' + i, x, z, 7.6, 5.4, yaw, 3.75, 4.2); world.addCollider('ShedHead' + i, x + 2.07 * Math.sin(a), z + 2.07 * Math.cos(a), 7.4, 1.4, yaw, 2.5, 3.85); });
@@ -224,12 +224,15 @@ const MODS = {
         this.steamU.uTime.value = t % 1000; this.steamU.uK.value = K; for (const pl of this.steam) pl.visible = K > 0; }
       { const t = performance.now() / 1000, k = 0.18 + 0.82 * Math.pow(Math.max(0, Math.sin(t * 2.2)), 6); for (const q of this.beacons) { q.l.intensity = 5 * k; q.h.material.opacity = 0.2 + 0.8 * k; q.b.material.color.setRGB(0.25 + 0.75 * k, 0.03, 0.02); } }
       for (const k in this.obj) { const o = this.obj[k], it = st.items[k]; if (!o) continue; const a = it.holder != null && av(it.holder);
+        /* baked light holds only where it was baked: held or moved away, the prop fades to live light */
+        const pr = o.userData.propObj ??= o.children.find(c => c.userData.prop); if (pr?.userData.light) { const L = pr.userData.light, to = a || o.position.distanceTo(pr.userData.bakedAt) > 0.25 ? 1 : 0; L.value += (to - L.value) * Math.min(1, dt * 4); }
         /* who holds it changed: the new holder plays the pick-up (and turns to face it if it is me), the old one lets go */
         if (this.holders[k] !== it.holder) { if (this.holders[k] != null) av(this.holders[k])?.drop(); if (a) { a.pickUp(k); if (it.holder === me) { local.r = Math.atan2(o.position.x - local.x, o.position.z - local.z); a.tr = local.r; } } this.holders[k] = it.holder; }
         const pose = a ? a.itemPose(k, this.pose ??= { p: new THREE.Vector3(), q: new THREE.Quaternion() }) : null;
         if (a && pose) { /* in the hand; it slides there over the moment of the grab */ const g = o.userData.grabK = Math.min(1, (o.userData.grabK ?? 0) + dt / 0.15); o.position.lerp(this.pose.p, g < 1 ? g : 1); o.quaternion.slerp(this.pose.q, g < 1 ? g : 1); o.userData.yaw = a.r; }
         else if (a && pose === false) { const p = holdPos(a); o.position.set(p.x, 0.95, p.z); o.rotation.set(0, a.r, 0); }
-        else { if (!a) { o.userData.grabK = 0; o.rotation.set(0, o.userData.yaw || 0, 0); } if (!a) o.position.set(it.at[0], it.placed ? 0 : (o.userData.home.x === it.at[0] ? o.userData.home.y : 0.02), it.at[1]); } }
+        else { if (!a) { o.userData.grabK = 0; o.rotation.set(0, o.userData.yaw || 0, 0); } if (!a) { const B = pr?.userData.bakedAt, onBake = B && !it.placed && Math.abs(B.x - it.at[0]) < 0.01 && Math.abs(B.z - it.at[1]) < 0.01; /* at its start spot it stands on the ground measured there (shed floors are 0.095 m up) */
+          o.position.set(it.at[0], onBake ? B.y : it.placed ? 0 : (o.userData.home.x === it.at[0] ? o.userData.home.y : 0.02), it.at[1]); } } }
     },
     hud() { const ph = st.phase; objective('S1', '冰封入口', '想辦法進入種子庫。', [['大門 Door', { frozen: 'Frozen 冰封', melting: `Melt 融冰 ${Math.round(st.melt * 100)}%`, melted: '冰退了，待開門', open: 'Open 已開啟' }[ph], ph === 'open' ? 'ok' : 'warn'], ...(ph === 'melted' ? [['左側 Left', st.sides.left ? roster.get(st.sides.left)?.name : '— 空位'], ['右側 Right', st.sides.right ? roster.get(st.sides.right)?.name : '— 空位']] : []), ...(ph === 'open' ? [['全隊到門口集合', '→', 'ok']] : [])]); },
     list() {

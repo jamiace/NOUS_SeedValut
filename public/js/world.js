@@ -310,7 +310,20 @@ const _up = new THREE.Vector3(0, 1, 0), _v = new THREE.Vector3(), _q = new THREE
 const propCache = new Map();
 export function loadProp(name) {
   if (!propCache.has(name)) propCache.set(name, loader.loadAsync(`assets/props/${name}.glb`).then(g => g.scene, e => { propCache.delete(name); throw e; }));
-  return propCache.get(name).then(s => { const o = s.clone(); o.traverse(m => m.layers.enable(1)); return o; });
+  return propCache.get(name).then(s => { const o = s.clone(); o.userData.prop = name; o.traverse(m => m.layers.enable(1));
+    /* baked props (tools/props/bake_light.mjs) carry the stage's light where they were placed: _baked.rgb = irradiance there, .a = how open each point is.
+       In place they use that; once picked up or moved (uMoved → 1) they take the live ambient light like the characters, darkened by the same occlusion */
+    if (s.userData.baked) { const U = { uMoved: { value: 0 } }; o.userData.light = U.uMoved; o.userData.bakedAt = new THREE.Vector3(...s.userData.baked.at);
+      o.traverse(m => { if (m.isMesh && m.geometry.attributes._baked) { m.material = m.material.clone(); bakedLight(m.material, U); } }); }
+    return o; });
+}
+function bakedLight(mat, U) {
+  mat.customProgramCacheKey = () => 'bakedLight';
+  mat.onBeforeCompile = sh => { sh.uniforms.uMoved = U.uMoved;
+    sh.vertexShader = 'attribute vec4 _baked;\nvarying vec4 vBaked;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvBaked = _baked;');
+    sh.fragmentShader = 'varying vec4 vBaked;\nuniform float uMoved;\n' + sh.fragmentShader.replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
+      irradiance = mix(vBaked.rgb, (irradiance + iblIrradiance) * vBaked.a, uMoved); iblIrradiance = vec3(0.);
+      radiance *= mix(1., vBaked.a, .7);`); };
 }
 export class Avatar {
   constructor(world, { id, name, char, local }) {
