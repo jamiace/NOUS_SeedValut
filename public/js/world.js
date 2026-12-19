@@ -156,7 +156,7 @@ export class World {
     this.hemi.color.copy(st.ambient[0]); this.hemi.groundColor.copy(st.ambient[2]); this.hemi.intensity = Math.PI;
     this.colliders = data.colliders.map(c => this.mkCollider(c.n, c.p[0], c.p[2], c.d[0], c.d[2], c.yaw, c.p[1] - c.d[1] / 2, c.p[1] + c.d[1] / 2));
     /* the floors one can stand on (shed floors, 0.094 m): they are in the scene's own collider list, not in stages.json, which keeps only what blocks walking */
-    this.floors = (st.U?.colliders || []).filter(c => c.active !== false && !c.trigger && c.p[1] + c.d[1] / 2 <= 0.3).map(c => this.mkCollider(c.n, c.p[0], c.p[2], c.d[0], c.d[2], c.yaw, c.p[1] - c.d[1] / 2, c.p[1] + c.d[1] / 2));
+    this.floors = (st.U?.colliders || []).filter(c => c.active !== false && !c.trigger && /^CabinFloor/.test(c.n) && c.p[1] + c.d[1] / 2 <= 0.3) /* by name: S4's fork tines (0.231 m) are low boxes too, and not a floor */.map(c => this.mkCollider(c.n, c.p[0], c.p[2], c.d[0], c.d[2], c.yaw, c.p[1] - c.d[1] / 2, c.p[1] + c.d[1] / 2));
     this.lampT = 0;
   }
   async loadLut(name) { // 3D LUT strip: column = B*n + R, row = G (top row = brightest)
@@ -302,7 +302,7 @@ export class World {
 
 // ---------- avatars ----------
 async function loadChar(char) {
-  if (!charCache.has(char)) charCache.set(char, new Promise((res, rej) => loader.load(`assets/chars/${char}.glb`, g => {
+  if (!charCache.has(char)) charCache.set(char, new Promise((res, rej) => loader.load(`assets/chars/${char}.glb?v=${ASSET_V}`, g => {
     /* clips are played exactly as authored: none of them travels, and bones such as the chest carry their bob in position tracks */
     g.userData.gait = gaitSpeeds(g);
     g.scene.traverse(o => { if (o.isMesh) { o.frustumCulled = false; if (o.material.transparent && !o.material.alphaTest) o.material.depthWrite = true; o.material.envMapIntensity = 1; } });
@@ -337,8 +337,10 @@ export function radialTex() { if (_radial) return _radial; const c = document.cr
 const _up = new THREE.Vector3(0, 1, 0), _v = new THREE.Vector3(), _q = new THREE.Quaternion();
 /* a detailed stand-in for a stage object: the GLB's root sits at its bottom centre, lit like the characters, and casts their shadow */
 const propCache = new Map();
+/* character and prop GLBs are cached a day (Cache-Control max-age=86400): bump this whenever one is re-uploaded, or players keep the old animations */
+export const ASSET_V = '20261219';
 export function loadProp(name) {
-  if (!propCache.has(name)) propCache.set(name, loader.loadAsync(`assets/props/${name}.glb`).then(g => g.scene, e => { propCache.delete(name); throw e; }));
+  if (!propCache.has(name)) propCache.set(name, loader.loadAsync(`assets/props/${name}.glb?v=${ASSET_V}`).then(g => g.scene, e => { propCache.delete(name); throw e; }));
   return propCache.get(name).then(s => { const o = s.clone(); o.userData.prop = name; o.traverse(m => m.layers.enable(1));
     /* baked props (tools/props/bake_light.mjs) carry the stage's light where they were placed: _baked.rgb = irradiance there, .a = how open each point is.
        In place they use that; once picked up or moved (uMoved → 1) they take the live ambient light like the characters, darkened by the same occlusion */
@@ -371,7 +373,7 @@ export class Avatar {
       this.setAnim(this.want);
     }).catch(e => console.warn('char', e));
   }
-  place(x, z, r = 0) { this.x = this.tx = this.px = x; this.z = this.tz = this.pz = z; this.r = this.tr = r; this.buf.length = 0; }
+  place(x, z, r = 0) { this.y = null; /* lands on the floor there, no ease */ this.x = this.tx = this.px = x; this.z = this.tz = this.pz = z; this.r = this.tr = r; this.buf.length = 0; }
   /* a position from the server (10 per second): kept with its arrival time and played back a moment later at constant speed */
   net(x, z) { this.tx = x; this.tz = z; const b = this.buf; b.push({ t: performance.now(), x, z }); if (b.length > 8) b.shift(); }
   setAnim(code) { this.want = code; if (code !== ANIM.walk && code !== ANIM.run) this.play(code); }
@@ -406,7 +408,9 @@ export class Avatar {
       if (G[code]) rate = Math.min(3, Math.max(0.35, this.v / G[code]));
       this.play(code); this.actions[this.anim]?.setEffectiveTimeScale(rate); }
     let d = this.tr - this.r; d = Math.atan2(Math.sin(d), Math.cos(d)); this.r += d * Math.min(1, dt * 12);
-    this.group.position.set(this.x, 0, this.z); if (this.model) this.model.rotation.y = this.r;
+    /* stand on the shed floors (0.094 m above the snow), not inside them: ease the step so crossing a threshold is not a pop */
+    const gy = this.world.groundAt(this.x, this.z); this.y = this.y == null || dt <= 0 ? gy : this.y + (gy - this.y) * Math.min(1, dt * 18);
+    this.group.position.set(this.x, this.y, this.z); if (this.model) this.model.rotation.y = this.r;
     if (this.picking && (this.picking.t += dt) >= this.picking.e.dur) this.endPick();
     this.mixer?.update(dt);
     /* carrying: the arms stay in the hold pose over whatever the body plays */

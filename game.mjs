@@ -10,9 +10,14 @@ const P = { // prototype parameters (design doc v0.5)
 
 // ---------- helpers ----------
 const rooms = new Map();
+const lastS1 = new Map(); // room code -> last S1 variant
 let nextId = 1;
 const now = () => Date.now();
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+/* S1 spots that are no stage mark: behind the expedition van (its hull collider Hull_036 ends at 7.61, 5.69; 0.95 m out, clear of the bumper), the rest shed's floor,
+   and the borrow log on the work shed bench (notebook__01) */
+const S1_SPOT = { vanRear: [6.85, 5.15], restSupply: [-11.5, 9.9], blanket: [-12, 9], log: [-14.06, -4.04] };
+const S1_ZH = { heater: 'Heater 加熱器', shovel: 'Shovel 鏟子', crowbar: 'Crowbar 撬棍', blanket: 'Blanket 毛毯', battery: 'Battery 電池' };
 const mark = (s, n) => { const p = STAGES[s].marks[n].p; return [p[0], p[2]]; };
 function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 const shuffle = (arr, r) => { for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; } return arr; };
@@ -41,8 +46,14 @@ class Room {
     const n = this.players.size;
     for (const p of this.players.values()) { p.hand = null; p.busy = null; }
     if (stage === 'S1') {
-      this.st = { phase: 'frozen', melt: 0, push: 0, sides: { left: null, right: null },
-        items: { heater: { at: mark('S1', 'heater'), holder: null, placed: false }, shovel: { at: mark('S1', 'shovel'), holder: null }, crowbar: { at: mark('S1', 'crowbar'), holder: null }, blanket: { at: [-12, 9], holder: null } } };
+      /* three replays (design doc v0.5): A tools scattered, B heater lent out to the van (the borrow log says so), C heater has a flat battery slot */
+      const last = this.lastVariant.S1 ?? lastS1.get(this.code); let v; do { v = 'ABC'[Math.floor(r() * 3)]; } while (v === last); this.lastVariant.S1 = v; lastS1.set(this.code, v); if (lastS1.size > 500) lastS1.delete(lastS1.keys().next().value); /* also outlives the room object (everyone left and came back with the same code) while this server process lives */
+      const [atVan, atRoom] = r() < 0.5 ? ['shovel', 'crowbar'] : ['crowbar', 'shovel']; // one tool by the van, the other in the tool room
+      const home = { heater: v === 'B' ? S1_SPOT.vanRear : mark('S1', 'heater'), [atVan]: mark('S1', 'shovel'), [atRoom]: mark('S1', 'crowbar'), blanket: S1_SPOT.blanket };
+      const items = {}; for (const k in home) items[k] = { at: [...home[k]], home: [...home[k]], holder: null, placed: false };
+      items.heater.power = v !== 'C';
+      if (v === 'C') { const h = r() < 0.5 ? S1_SPOT.vanRear : S1_SPOT.restSupply; items.battery = { at: [...h], home: [...h], holder: null, placed: false }; }
+      this.st = { variant: v, phase: 'frozen', melt: 0, push: 0, sides: { left: null, right: null }, items };
     } else if (stage === 'S2') {
       let v; do { v = 'ABC'[Math.floor(r() * 3)]; } while (v === this.lastVariant.S2); this.lastVariant.S2 = v;
       const f = shuffle([1, 2, 3], r), g = shuffle([1, 2, 3], r);
@@ -205,18 +216,24 @@ class Room {
     const fn = this['act' + S]; if (fn && fn.call(this, p, m, st, here) !== false) this.sync();
   }
   holdItem(p, items, key) { // generic one-hand pickup
-    const it = items[key]; if (!it || it.holder != null || it.placed || p.hand || p.busy) return false;
+    const it = Object.hasOwn(items, key) ? items[key] : null; if (!it || it.holder != null || it.placed || p.hand || p.busy) return false;
     if (dist([p.x, p.z], it.at) > 3) return false;
     it.holder = p.id; p.hand = key; return true;
   }
   actS1(p, m, st, here) {
     const gate = mark('S1', 'gate');
-    if (m.a === 'pick') { if (!this.holdItem(p, st.items, m.item)) return false; const zh = { heater: 'Heater 加熱器', shovel: 'Shovel 鏟子', crowbar: 'Crowbar 撬棍', blanket: 'Blanket 毛毯' }[m.item]; this.toast(`${p.name} 拿起了 ${zh}`); }
-    else if (m.a === 'drop') { if (!p.hand) return false; const it = st.items[p.hand]; it.holder = null; it.at = here; p.hand = null; }
-    else if (m.a === 'give') { const q = this.players.get(m.to); if (!p.hand || !q || q.hand || dist(here, [q.x, q.z]) > 3.5) return false; st.items[p.hand].holder = q.id; q.hand = p.hand; p.hand = null; this.toast(`${p.name} 把工具交給 ${q.name}`); }
+    if (m.a === 'pick') { if (!this.holdItem(p, st.items, m.item)) return false; this.toast(`${p.name} 拿起了 ${S1_ZH[m.item]}`); }
+    else if (m.a === 'power') { // C: the battery goes into the heater's empty slot (the heater must be standing, not carried)
+      const h = st.items.heater, b = st.items.battery; if (!b || p.hand !== 'battery' || h.power || h.holder != null || dist(here, h.at) > 2.2) return false;
+      b.holder = null; b.placed = true; b.at = [...h.at]; p.hand = null; h.power = true; this.toast(`Battery 電池 — ${p.name} 裝好了電池，加熱器的指示燈亮了。`); }
+    else if (m.a === 'read') { // B: the borrow log on the work shed bench
+      if (st.variant !== 'B' || dist(here, S1_SPOT.log) > 2.2) return false; const t = '借用簿最後一筆：Heater → Expedition van。加熱器被借到探險車那邊了。'; if (this.said.has('B_log')) this.toast(t, p); else this.say('B_log', p.name, t); return false; } /* read aloud once for the team, after that only to whoever reads it again */
+    else if (m.a === 'drop') { if (!p.hand) return false; const it = st.items[p.hand]; it.holder = null; it.at = here; it.yaw = +p.r || 0; /* the way the dropper faced: every client lays a spade the same way */ p.hand = null; }
+    else if (m.a === 'give') { const q = this.players.get(m.to); if (!p.hand || !q || q.hand || dist(here, [q.x, q.z]) > 3.5) return false; st.items[p.hand].holder = q.id; q.hand = p.hand; p.hand = null; this.toast(`${p.name} 把 ${S1_ZH[q.hand]} 交給 ${q.name}`); }
     else if (m.a === 'door') {
       if (dist(here, gate) > 5) return false;
       if (st.phase === 'frozen' || st.phase === 'melting') {
+        if (p.hand === 'heater' && st.phase === 'frozen' && !st.items.heater.power) { this.say('C_empty', p.name, '沒反應……電池欄顯示 Empty。這種加熱器應該能換電池。'); this.toast('Empty 沒電 — 加熱器需要一顆 Battery 電池。', p); return false; }
         if (p.hand === 'heater' && st.phase === 'frozen') { const it = st.items.heater; it.holder = null; it.placed = true; it.at = [gate[0] + 0.9, gate[1] + 0.2]; p.hand = null; st.phase = 'melting'; this.toast('Heat 加熱 — 加熱器啟動，冰層開始融化。'); this.say('D12', p.name, '冰下面還有東西。等一下，我去看看。'); }
         else if (p.hand === 'blanket') { this.say('blanket', p.name, '這下門大概不冷了。'); this.toast('毛毯能保暖，但冰層沒有變化。', p); return false; }
         else { this.say('D11', p.name, '到了。欸，這扇門跟牆凍在一起了。'); this.toast('Frozen 冰凍的 — 門只發出悶響。', p); return false; }
@@ -325,7 +342,7 @@ class Room {
     if (!this.list().some(q => !q.bot)) { this.players.clear(); rooms.delete(this.code); return; } // only computer teammates left
     const st = this.st;
     if (st && this.phase === 'play') {
-      if (this.stage === 'S1') for (const k in st.items) if (st.items[k].holder === p.id) { st.items[k].holder = null; st.items[k].at = k === 'blanket' ? [-12, 9] : mark('S1', k); }
+      if (this.stage === 'S1') for (const k in st.items) if (st.items[k].holder === p.id) { st.items[k].holder = null; st.items[k].at = [...st.items[k].home]; } /* back to where this run put it */
       if (this.stage === 'S4') { for (const c of st.crates) if (c.carriers.includes(p.id)) { if (c.lifted) this.dropCrate(c); else c.carriers = c.carriers.filter(i => i !== p.id); } for (const s of st.scanners) if (s.holder === p.id) { s.holder = null; s.at = [p.x, p.z]; } }
       this.sync();
     }
@@ -359,6 +376,8 @@ class Room {
       if (st.phase === 'open') return void go(M('gate'), 1.5);
       const want = h.hand === 'shovel' ? 'crowbar' : h.hand === 'crowbar' ? 'shovel' : st.phase === 'melted' ? (st.items.crowbar.holder == null ? 'crowbar' : 'shovel') : null;
       if (b.hand && want && b.hand !== want && h.hand === b.hand) return void act({ a: 'drop' });
+      /* handed the heater, battery or blanket: put it down at once, at the human's feet (a reachable spot), so it can be fitted or carried */
+      if (['heater', 'battery', 'blanket'].includes(b.hand)) { const k = b.hand; if (act({ a: 'drop' }) && !b.hand) { st.items[k].at = [h.x, h.z]; room.sync(); } return; } /* where the human stands: the bot walks through walls and the van */
       if (!b.hand && want) { const it = st.items[want]; if (it.holder == null && !it.placed) { if (go(it.at, 1.2)) act({ a: 'pick', item: want }); return; } }
       if (st.phase === 'melted' && b.hand) {
         const hs = st.sides.left === h.id ? 'left' : st.sides.right === h.id ? 'right' : null, mine = st.sides.left === b.id ? 'left' : st.sides.right === b.id ? 'right' : null;

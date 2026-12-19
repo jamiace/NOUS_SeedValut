@@ -10,7 +10,7 @@ let ws, me = null, lobby = null, stage = null, st = null, mod = null, stagesData
 let myChar = localStorage.nousChar || 'stark', ui = null, loadingStage = false, serverOffset = 0;
 const keys = new Set(), roster = new Map(), pings = [];
 const local = { x: 0, z: 0, r: 0, anim: 0, hand: null, act: 0, actAnim: 0 };
-const ITEM = { heater: 'Heater 加熱器', shovel: 'Shovel 鏟子', crowbar: 'Crowbar 撬棍', blanket: 'Blanket 毛毯', scanner: 'Barcode scanner 識別器' };
+const ITEM = { heater: 'Heater 加熱器', shovel: 'Shovel 鏟子', crowbar: 'Crowbar 撬棍', blanket: 'Blanket 毛毯', battery: 'Battery 電池', scanner: 'Barcode scanner 識別器' };
 const cropName = id => crops[id] ? `${crops[id].zh} ${crops[id].en}` : id;
 const snow = () => Date.now() + serverOffset;
 
@@ -180,8 +180,14 @@ const MODS = {
     setup() {
       this.obj = { heater: world.pivot('Heater'), crowbar: world.pivot('Crowbar'), shovel: world.pivot('rusted_spade') }; this.holders = {};
       const g = new THREE.Group(); g.userData.home = new THREE.Vector3(-12, 0.095, 9); /* on the shed floor */ world.dyn.add(g); this.obj.blanket = g;
+      /* version C: a spare battery pack, and a status lamp on the heater (red blink = Empty, green = charged) */
+      if (st.items.battery) { const b = new THREE.Group(), body = new THREE.MeshStandardMaterial({ color: 0x2b2f33, roughness: 0.6, metalness: 0.2 }), band = new THREE.MeshStandardMaterial({ color: 0xe0a21a, roughness: 0.5 }), term = new THREE.MeshStandardMaterial({ color: 0xb8bcc0, roughness: 0.3, metalness: 0.9 });
+        const geos = [new THREE.BoxGeometry(0.26, 0.3, 0.18).translate(0, 0.15, 0), new THREE.BoxGeometry(0.266, 0.08, 0.186).translate(0, 0.2, 0), new THREE.CylinderGeometry(0.02, 0.02, 0.03, 10).translate(-0.065, 0.315, 0), new THREE.CylinderGeometry(0.02, 0.02, 0.03, 10).translate(0.065, 0.315, 0)]; /* a 26 x 30 x 18 cm pack: smaller is lost on the floor at play distance */
+        [body, band, term, term].forEach((m, i) => { const me = new THREE.Mesh(geos[i], m); me.layers.enable(1); /* layer 1 = casts a character-style shadow, as the props do */ b.add(me); }); world.stage.disposables.push(...geos, body, band, term);
+        b.userData.home = new THREE.Vector3(st.items.battery.home[0], world.groundAt(st.items.battery.home[0], st.items.battery.home[1]), st.items.battery.home[1]); /* the rest shed floor is 0.094 m up */ world.dyn.add(b); this.obj.battery = b; }
+      if (this.obj.heater && st.variant === 'C') { const m = new THREE.MeshBasicMaterial({ color: 0xff2a1a }), geo = new THREE.SphereGeometry(0.035, 12, 8); this.lamp = new THREE.Mesh(geo, m); this.lamp.userData.keep = true; /* the prop hides the old mesh's children when it loads, not this */ this.lamp.position.set(0, (this.obj.heater.userData.size?.y ?? 0.79) + 0.02, 0); /* on top of the old mesh until seatLamp finds the prop's top face */ this.obj.heater.add(this.lamp); world.stage.disposables.push(m, geo); } else this.lamp = null; this.grille = null;
       /* the detailed props (tools/props) take the place of the stage's own low-poly heater, crowbar and spade; until one has loaded the old mesh stays */
-      { const sg = world.stage; for (const k in this.obj) { const o = this.obj[k]; if (!o) continue; o.userData.item = k; loadProp(k).then(m => { if (world.stage !== sg) return; for (const c of [...o.children]) c.visible = false; o.add(m); }).catch(e => { console.warn('prop', k, e); if (k === 'blanket') o.add(new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.16, 0.42).translate(0, 0.08, 0), new THREE.MeshStandardMaterial({ color: 0xb5562e, roughness: 0.95 }))); }); } }
+      { const sg = world.stage; for (const k in this.obj) { const o = this.obj[k]; if (!o) continue; o.userData.item = k; if (k === 'battery') continue; /* built here, no prop file */ loadProp(k).then(m => { if (world.stage !== sg) return; for (const c of [...o.children]) if (!c.userData.keep) c.visible = false; o.add(m); if (k === 'heater' && this.lamp) this.seatLamp(o, m); }).catch(e => { console.warn('prop', k, e); if (k === 'blanket') o.add(new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.16, 0.42).translate(0, 0.08, 0), new THREE.MeshStandardMaterial({ color: 0xb5562e, roughness: 0.95 }))); }); } }
       this.ice = world.pivot('WinterSeal'); this.leaf = [world.pivot('LeafL'), world.pivot('LeafR')]; this.opened = false;
       /* roofs of the three work sheds, and the shutter header over each open front (2.53–3.82 m, measured from S1.bin): above head height, so they stop the camera and never the players */
       [[-12.68, -3.43, 58], [12.68, -3.43, -58], [-12.0, 9.0, 116]].forEach(([x, z, yaw], i) => { const a = yaw * Math.PI / 180; world.addCollider('ShedRoof' + i, x, z, 7.6, 5.4, yaw, 3.75, 4.2); world.addCollider('ShedHead' + i, x + 2.07 * Math.sin(a), z + 2.07 * Math.cos(a), 7.4, 1.4, yaw, 2.5, 3.85); });
@@ -213,6 +219,17 @@ const MODS = {
       // half of the S3 white-out sheet + drifting snow over the whole yard
       const dyn = world.dyn, sg = world.stage; loadDrift(sg).then(mk => { if (world.stage !== sg) return; const at = []; for (const [y, ox, oz] of [[0, 0, 0], [4, 3, 5], [8, 0, 0]]) for (let x = -21; x <= 21; x += 6) for (let z = -15; z <= 15; z += 10) at.push([x + ox, z + oz, y]); dyn.add(mk.field(at)); });
     },
+    /* a spade off its start spot on a shed's steel floor lies flat (its blade cannot be pushed in): the yaw it lies at, or null to stand.
+       It keeps the way it was facing if both ends (0.6 m either side) are on the same floor and in no wall or furniture, else turns a quarter or half way */
+    flatYaw(it, o) { const B = o.userData.propObj?.userData.bakedAt; if (it.placed || (B && Math.abs(B.x - it.at[0]) < 0.01 && Math.abs(B.z - it.at[1]) < 0.01)) return null;
+      const g = world.groundAt(it.at[0], it.at[1]); if (g < 0.05) return null; const y0 = it.yaw ?? o.userData.yaw ?? 0;
+      for (const dy of [0, Math.PI / 2, -Math.PI / 2, Math.PI]) { const y = y0 + dy, sx = Math.sin(y) * 0.6, sz = Math.cos(y) * 0.6; let ok = true;
+        for (const e of [-1, 1]) { const x = it.at[0] + e * sx, z = it.at[1] + e * sz; if (Math.abs(world.groundAt(x, z) - g) > 0.01 || world.blocked(x, g + 0.05, z)) ok = false; } if (ok) return y; }
+      return null; },
+    /* the status lamp sits on the heater's own top face, found by a ray cast straight down onto the prop, 12 cm off centre (clear of the handle) */
+    seatLamp(o, m) { o.updateWorldMatrix(true, true); const rc = new THREE.Raycaster(), loc = new THREE.Vector3(0.12, 3, 0), w = o.localToWorld(loc.clone());
+      rc.set(w, new THREE.Vector3(0, -1, 0)); const hit = rc.intersectObject(m, true)[0]; if (!hit) return; const p = o.worldToLocal(hit.point.clone()); this.lamp.position.set(p.x, p.y + 0.02, p.z);
+      /* and its heating grille stays dark until the battery is in */ this.grille = []; m.traverse(c => { const M = c.material; if (M?.emissive && M.emissive.getHex() !== 0) this.grille.push([M, M.emissiveIntensity]); }); },
     apply() {
       if (this.ice) { const k = 1 - st.melt; this.ice.visible = st.phase === 'frozen' || st.phase === 'melting'; this.ice.scale.set(1, 0.25 + 0.75 * k, 0.4 + 0.6 * k); }
       if (st.phase === 'open' && !this.opened) { this.opened = true; world.removeCollider('Ice'); world.removeCollider('Gate'); this.leaf.forEach(l => l && world.tween(l, 'position', { x: l.position.x + Math.sign(l.position.x) * 2.7 }, 2.2)); beep(120, 500, 0.06); }
@@ -227,20 +244,26 @@ const MODS = {
     },
     /* after the avatars have moved and posed this frame, so a held item sits in this frame's hand, not the last one's */
     post(dt) {
-      for (const k in this.obj) { const o = this.obj[k], it = st.items[k]; if (!o) continue; const a = it.holder != null && av(it.holder);
+      if (this.lamp) { const on = st.items.heater.power; if (on) this.lamp.material.color.setRGB(0.4, 4, 0.8); else if (performance.now() % 1000 < 500) this.lamp.material.color.setRGB(12, 0.6, 0.3); else this.lamp.material.color.setRGB(0.7, 0.05, 0.03); } /* luminance well above the S1 bloom threshold (1.0) so it glows */
+      if (this.grille) for (const [M, i] of this.grille) M.emissiveIntensity = st.items.heater.power ? i : 0;
+      for (const k in this.obj) { const o = this.obj[k], it = st.items[k]; if (!o) continue; if (!it) { o.visible = false; continue; } o.visible = !(k === 'battery' && it.placed); /* the battery is inside the heater once fitted */ const a = it.holder != null && av(it.holder);
         /* baked light holds only where it was baked: held or moved away, the prop fades to live light */
         const pr = o.userData.propObj ??= o.children.find(c => c.userData.prop); if (pr?.userData.light) { const L = pr.userData.light, dy = o.rotation.y - pr.userData.bakedYaw, to = a || o.position.distanceTo(pr.userData.bakedAt) > 0.25 || Math.abs(Math.atan2(Math.sin(dy), Math.cos(dy))) > 0.05 ? 1 : 0; /* turned, the baked light and shade would face the wrong way */ L.value += (to - L.value) * Math.min(1, dt * 4); }
         /* who holds it changed: the new holder plays the pick-up (and turns to face it if it is me), the old one lets go */
-        if (this.holders[k] !== it.holder) { const from = this.holders[k]; if (from != null) av(from)?.drop(); if (a && from != null) { a.take(k); o.userData.grabK = 0; } /* handed over: it slides from the giver's hand into the taker's */ else if (a) { a.pickUp(k); if (it.holder === me) { local.r = Math.atan2(o.position.x - local.x, o.position.z - local.z); a.tr = local.r; } } this.holders[k] = it.holder; }
-        const pose = a ? a.itemPose(k, this.pose ??= { p: new THREE.Vector3(), q: new THREE.Quaternion() }) : null;
+        if (this.holders[k] !== it.holder) { const from = this.holders[k]; if (from != null) av(from)?.drop(); if (a && from != null) { a.take(k); o.userData.grabK = 0; } /* handed over: it slides from the giver's hand into the taker's */ else if (a) { const flat = k === 'shovel' ? this.flatYaw(it, o) : null; a.pickUp(flat != null ? 'shovel_flat' : k); /* a spade lying on a floor is picked up off the floor */ if (it.holder === me) { local.r = flat != null ? flat - Math.PI / 2 /* the shaft across in front, tip to the right, as the clip was designed */ : Math.atan2(o.position.x - local.x, o.position.z - local.z); a.tr = local.r; } } this.holders[k] = it.holder; }
+        const pose = a ? a.itemPose(a.holding || k, this.pose ??= { p: new THREE.Vector3(), q: new THREE.Quaternion() }) : null;
         if (a && pose) { /* in the hand; it slides there over the moment of the grab */ const g = o.userData.grabK = Math.min(1, (o.userData.grabK ?? 0) + dt / 0.15); o.position.lerp(this.pose.p, g < 1 ? g : 1); o.quaternion.slerp(this.pose.q, g < 1 ? g : 1); o.userData.yaw = a.r; }
         else if (a && pose === false) { const p = holdPos(a); o.position.set(p.x, 0.95, p.z); o.rotation.set(0, a.r, 0); }
         else { if (!a) { o.userData.grabK = 0; o.rotation.set(0, o.userData.yaw || 0, 0); } if (!a) { const B = pr?.userData.bakedAt, onBake = B && !it.placed && Math.abs(B.x - it.at[0]) < 0.01 && Math.abs(B.z - it.at[1]) < 0.01; /* at its start spot it stands on the ground measured there (shed floors are 0.095 m up) */
-          o.position.set(it.at[0], onBake ? B.y : o.userData.home.x === it.at[0] && o.userData.home.z === it.at[1] ? o.userData.home.y : world.groundAt(it.at[0], it.at[1]), it.at[1]); if (onBake) o.rotation.set(0, o.userData.yaw = pr.userData.bakedYaw, 0); /* back on its start spot (the server returns items there) it stands as it was baked */ } } }
+          o.position.set(it.at[0], onBake ? B.y : o.userData.home.x === it.at[0] && o.userData.home.z === it.at[1] ? o.userData.home.y : world.groundAt(it.at[0], it.at[1]), it.at[1]); if (onBake) o.rotation.set(0, o.userData.yaw = pr.userData.bakedYaw, 0); /* back on its start spot (the server returns items there) it stands as it was baked */
+          else if (k === 'shovel' && (o.userData.flatYaw = this.flatYaw(it, o)) != null) { const y = o.userData.flatYaw; o.userData.yaw = y; o.rotation.set(Math.PI / 2, y, 0, 'YXZ'); o.position.x -= Math.sin(y) * 0.55; o.position.z -= Math.cos(y) * 0.55; o.position.y += 0.023; } /* the spade stands only where its blade is pushed into snow: on a shed's steel floor it lies flat (0.046 m thick), its 1.1 m centred on the spot, handle the way it was facing */
+          else if (k === 'shovel' && !onBake && o.position.y > 0.05) o.position.y += 0.08; /* no room to lie flat on a floor: stand on the blade tip (mesh reaches 0.08 m below its origin), not in the steel */ } } }
     },
     hud() { const ph = st.phase; objective('S1', '冰封入口', '想辦法進入種子庫。', [['大門 Door', { frozen: 'Frozen 冰封', melting: `Melt 融冰 ${Math.round(st.melt * 100)}%`, melted: '冰退了，待開門', open: 'Open 已開啟' }[ph], ph === 'open' ? 'ok' : 'warn'], ...(ph === 'melted' ? [['左側 Left', st.sides.left ? roster.get(st.sides.left)?.name : '— 空位'], ['右側 Right', st.sides.right ? roster.get(st.sides.right)?.name : '— 空位']] : []), ...(ph === 'open' ? [['全隊到門口集合', '→', 'ok']] : [])]); },
     list() {
-      const out = [], I = st.items, D = { heater: '讓周圍變暖。', shovel: '鏟面上還沾著一點黑色的土。', crowbar: '上面的標籤寫著「用完請放回原處」。', blanket: '毛毯能保暖。' };
+      const out = [], I = st.items, D = { heater: I.heater.power ? '讓周圍變暖。' : '指示燈閃著紅光，電池欄顯示 Empty。', shovel: '鏟面上還沾著一點黑色的土。', crowbar: '上面的標籤寫著「用完請放回原處」。', blanket: '毛毯能保暖。', battery: '一顆充飽的電池，接頭和加熱器的電池欄一樣。' };
+      if (local.hand === 'battery' && !I.heater.power && I.heater.holder == null) out.push({ x: I.heater.at[0], z: I.heater.at[1], r: 2.2, verb: 'Insert 裝入電池', name: ITEM.heater, desc: '把電池推進加熱器的電池欄。', go: () => act('power'), anim: ANIM.press, mark: true });
+      if (st.variant === 'B') out.push({ x: -14.06, z: -4.04, r: 2.2, verb: 'Read 查看', name: 'Borrow log 借用簿', desc: '工作台上的借用紀錄，最後一頁有一筆還沒歸還。', go: () => act('read') });
       if (!local.hand) for (const k in I) if (I[k].holder == null && !I[k].placed) out.push({ x: I[k].at[0], z: I[k].at[1], r: 2.2, verb: 'Pick up 拾取', name: ITEM[k], desc: D[k], go: () => act('pick', { item: k }), mark: true });
       const g = M('gate');
       if (st.phase !== 'open') {
@@ -249,7 +272,7 @@ const MODS = {
       } else out.push({ ...g, r: 3, verb: '', name: '全隊到這裡集合', desc: '所有隊員靠近大門後進入設備區。', mark: true });
       return out;
     },
-    drop() { if (!local.hand) return; let best = null; for (const a of world.avatars.values()) if (a.id !== me && !a.hand && d2(a, local) < 2.6) best = a; best ? act('give', { to: best.id }) : act('drop'); },
+    drop() { if (!local.hand) return; let best = null; for (const a of world.avatars.values()) if (a.id !== me && !a.hand && !roster.get(a.id)?.bot && d2(a, local) < 2.6) best = a; /* never to the computer teammate: it only uses the shovel and crowbar */ best ? act('give', { to: best.id }) : act('drop'); },
     pushing() { return st.sides.left === me || st.sides.right === me; },
   },
   // ---------------- S2 ----------------

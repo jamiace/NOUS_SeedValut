@@ -27,6 +27,7 @@ function proxy(kind) {
   if (kind === 'shovel') { cyl(0.018, 0.4, 1.62, 0xb9bcc0); box(0.02, 0.42, 0.22, 0, 0.21, 0, 0x9da2a8); box(0.16, 0.04, 0.04, 0, 1.66, 0, 0xb9bcc0); }
   if (kind === 'crowbar') { cyl(0.02, 0, 1.25, 0xa0675a); const h = cyl(0.022, 1.2, 1.4, 0xa0675a); h.rotation.x = 0.6; h.position.z = 0.06; }
   if (kind === 'blanket') box(0.6, 0.16, 0.42, 0, 0.08, 0, 0xb5562e);
+  if (kind === 'battery') { box(0.26, 0.3, 0.18, 0, 0.15, 0, 0x2b2f33); box(0.266, 0.08, 0.186, 0, 0.2, 0, 0xe0a21a); } /* same as the pack main.js builds */
   return g;
 }
 
@@ -75,7 +76,7 @@ window.lab = {
     const pl = plan(P, item), p = at(P, pl, t); P.apply(p);
     if (!this.props) this.props = {}; for (const k in this.props) this.props[k].visible = false;
     /* the real prop (tools/props → /assets/props/<item>.glb); the box proxy only if it is missing */
-    const pr = this.props[item] ??= await loader.loadAsync(`/assets/props/${item}.glb`).then(g => g.scene, () => proxy(ITEMS[item].proxy)); if (!pr.parent) scene.add(pr); pr.visible = true; pr.position.copy(p.itemP); pr.quaternion.copy(p.itemQ);
+    const pr = this.props[item] ??= await loader.loadAsync(`/assets/props/${ITEMS[item].proxy}.glb`) /* shovel_flat is the shovel */.then(g => g.scene, () => proxy(ITEMS[item].proxy)); if (!pr.parent) scene.add(pr); pr.visible = true; pr.position.copy(p.itemP); pr.quaternion.copy(p.itemQ);
     view(vw); renderer.render(scene, cam); return renderer.domElement.toDataURL('image/png');
   },
   /* how far each hand ends up from where the design wants its wrist (m), over the pick */
