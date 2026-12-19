@@ -306,6 +306,12 @@ export function radialTex() { if (_radial) return _radial; const c = document.cr
   r.addColorStop(0, 'rgba(255,255,255,1)'); r.addColorStop(0.25, 'rgba(255,255,255,.62)'); r.addColorStop(0.6, 'rgba(255,255,255,.16)'); r.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = r; g.fillRect(0, 0, 128, 128);
   _radial = new THREE.CanvasTexture(c); return _radial; }
 const _up = new THREE.Vector3(0, 1, 0), _v = new THREE.Vector3(), _q = new THREE.Quaternion();
+/* a detailed stand-in for a stage object: the GLB's root sits at its bottom centre, lit like the characters, and casts their shadow */
+const propCache = new Map();
+export function loadProp(name) {
+  if (!propCache.has(name)) propCache.set(name, loader.loadAsync(`assets/props/${name}.glb`).then(g => g.scene, e => { propCache.delete(name); throw e; }));
+  return propCache.get(name).then(s => { const o = s.clone(); o.traverse(m => m.layers.enable(1)); return o; });
+}
 export class Avatar {
   constructor(world, { id, name, char, local }) {
     this.world = world; this.id = id; this.name = name; this.local = local; this.x = 0; this.z = 0; this.r = 0; this.tx = 0; this.tz = 0; this.tr = 0; this.anim = -1; this.want = 0; this.hand = null; this.buf = []; this.px = 0; this.pz = 0; this.v = 0;

@@ -1,0 +1,6 @@
+S1 物品模型（assets/props/*.glb）使用的素材，全部來自 Poly Haven（https://polyhaven.com），授權 CC0：
+- Crowbar 01（模型）— crowbar.glb
+- Rusted Spade 01（模型）— shovel.glb
+- Curly Teddy Checkered（材質）— blanket.glb
+- Rusty Painted Metal（材質）、Metal Plate（材質）— heater.glb
+毛毯與加熱器的形狀由 tools/props/build.mjs 產生。

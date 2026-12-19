@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { World, Avatar, ANIM, textSprite, radialTex, view } from './world.js';
+import { World, Avatar, ANIM, textSprite, radialTex, view, loadProp } from './world.js';
 import { loadDrift } from './vault.js';
 import { voice, start as pttStart, stop as pttStop, cancel as pttCancel, receive as voiceRx, beep, sfx, sfxLoad, rtcInit, rtcSync, rtcSignal, rtcClose, setOpen, ensureMic, releaseMic, listMics, setMic } from './voice.js';
 
@@ -178,7 +178,9 @@ const MODS = {
   S1: {
     setup() {
       this.obj = { heater: world.pivot('Heater'), crowbar: world.pivot('Crowbar'), shovel: world.pivot('rusted_spade') }; this.holders = {};
-      const b = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.16, 0.42), new THREE.MeshStandardMaterial({ color: 0xb5562e, roughness: 0.95 })); const g = new THREE.Group(); g.add(b); b.position.y = 0.08; g.userData.home = new THREE.Vector3(-12, 0.5, 9); world.dyn.add(g); this.obj.blanket = g;
+      const g = new THREE.Group(); g.userData.home = new THREE.Vector3(-12, 0.5, 9); world.dyn.add(g); this.obj.blanket = g;
+      /* the detailed props (tools/props) take the place of the stage's own low-poly heater, crowbar and spade; until one has loaded the old mesh stays */
+      { const sg = world.stage; for (const k in this.obj) { const o = this.obj[k]; if (!o) continue; loadProp(k).then(m => { if (world.stage !== sg) return; for (const c of [...o.children]) c.visible = false; o.add(m); }).catch(e => { console.warn('prop', k, e); if (k === 'blanket') o.add(new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.16, 0.42).translate(0, 0.08, 0), new THREE.MeshStandardMaterial({ color: 0xb5562e, roughness: 0.95 }))); }); } }
       this.ice = world.pivot('WinterSeal'); this.leaf = [world.pivot('LeafL'), world.pivot('LeafR')]; this.opened = false;
       /* roofs of the three work sheds, and the shutter header over each open front (2.53–3.82 m, measured from S1.bin): above head height, so they stop the camera and never the players */
       [[-12.68, -3.43, 58], [12.68, -3.43, -58], [-12.0, 9.0, 116]].forEach(([x, z, yaw], i) => { const a = yaw * Math.PI / 180; world.addCollider('ShedRoof' + i, x, z, 7.6, 5.4, yaw, 3.75, 4.2); world.addCollider('ShedHead' + i, x + 2.07 * Math.sin(a), z + 2.07 * Math.cos(a), 7.4, 1.4, yaw, 2.5, 3.85); });

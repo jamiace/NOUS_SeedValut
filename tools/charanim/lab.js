@@ -74,9 +74,12 @@ window.lab = {
     const P = await loadChar(char); if (!P.model.parent) scene.add(P.model); for (const c in chars) chars[c].model.visible = c === char;
     const pl = plan(P, item), p = at(P, pl, t); P.apply(p);
     if (!this.props) this.props = {}; for (const k in this.props) this.props[k].visible = false;
-    const pr = this.props[item] ??= scene.add(proxy(ITEMS[item].proxy)) && scene.children[scene.children.length - 1]; pr.visible = true; pr.position.copy(p.itemP); pr.quaternion.copy(p.itemQ);
+    /* the real prop (tools/props → /assets/props/<item>.glb); the box proxy only if it is missing */
+    const pr = this.props[item] ??= await loader.loadAsync(`/assets/props/${item}.glb`).then(g => g.scene, () => proxy(ITEMS[item].proxy)); if (!pr.parent) scene.add(pr); pr.visible = true; pr.position.copy(p.itemP); pr.quaternion.copy(p.itemQ);
     view(vw); renderer.render(scene, cam); return renderer.domElement.toDataURL('image/png');
   },
+  /* how far each hand ends up from where the design wants its wrist (m), over the pick */
+  async miss(char, item, ts) { const P = await loadChar(char), pl = plan(P, item); return ts.map(t => { const p = at(P, pl, t); P.apply(p); return [t, ...Object.entries(p.hands).map(([k, h]) => k + ' ' + P.S[k].hand.getWorldPosition(v3()).distanceTo(h.wrist).toFixed(3) + ' w' + h.wrist.toArray().map(v => v.toFixed(2)))]; }); },
   async info(char) { const P = await loadChar(char); const o = {}; for (const k of ['L', 'R']) { const s = P.S[k], f = P.handFrame(k); o[k] = { arm: s.armLen.toFixed(3), hand: s.handLen.toFixed(3), x: s.hand.getWorldPosition(v3()).x.toFixed(2), palm: f.palm.toArray().map(v => v.toFixed(2)), f: f.f.toArray().map(v => v.toFixed(2)), curl: s.curlSign, thumb: s.thumbSign }; } return { swapped: !!P.swapped, scale: P.scale, root: P.root.name, ...o }; },
   /* baked clips for one character: Pick_<item> (whole body) and Hold_<item> (arms only) */
   async bake(char, items = Object.keys(ITEMS), fps = 30) {

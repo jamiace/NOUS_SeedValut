@@ -10,30 +10,35 @@ const basisQ = (a, b) => { const x = new THREE.Vector3(...a).normalize(), y = ne
 const D = (y, z) => { const l = Math.hypot(y, z); return [0, y / l, z / l]; };
 
 export const ITEMS = {
-  /* 加熱器：0.88 x 0.79 x 0.95 m 的箱子，+x 面是出風口，上面有一根沿 z 的提把。雙手抱在身前，出風口朝前。 */
-  heater: { proxy: 'heater', size: [0.878, 0.788, 0.946], dur: 1.6, grab: 0.72,
-    grips: { R: { g: [-0.3, 0.28, 0.473], f: [1, -0.25, 0], palm: [0, 0, -1] }, L: { g: [-0.3, 0.28, -0.473], f: [1, -0.25, 0], palm: [0, 0, 1] } },
-    hold: { q: yawQ(-90), y: 0.52, back: 0.439, gap: 0.03, body: { bend: -0.06, head: 0.12 }, pole: { R: [-1, -0.45, -0.35], L: [1, -0.45, -0.35] }, curl: 0.55 },
-    reach: { q: yawQ(-90), y: 0.02, z: 0.64, body: { drop: 0.5, back: 0.14, bend: 0.7, head: 0.25 }, pole: { R: [-1, -0.3, -0.1], L: [1, -0.3, -0.1] } } },
-  /* 鏟子：1.7 m，直立；桿身是物品的 y 軸，鏟面在下。右手握桿身，提在身側，鏟面朝前下方。 */
-  shovel: { proxy: 'shovel', size: [0.168, 1.695, 0.238], dur: 1.25, grab: 0.5, hands: ['R'],
-    grips: { R: { g: [0, 0.95, 0], f: [1, 0, 0], palm: [0, 0, 1] } },
+  /* 加熱器（tools/props 的 heater.glb）：0.82 x 0.79 x 0.95 m，+x 面是出風口，上面有一根沿 z 的提把，機身兩側在 z = ±0.43。雙手抱在身前，出風口朝前。 */
+  heater: { proxy: 'heater', size: [0.822, 0.794, 0.946], dur: 1.6, grab: 0.72,
+    grips: { R: { g: [-0.3, 0.4, 0.445], f: [1, -0.25, 0], palm: [0, 0, -1] }, L: { g: [-0.3, 0.4, -0.445], f: [1, -0.25, 0], palm: [0, 0, 1] } },
+    hold: { q: yawQ(-90), y: 0.52, back: 0.43, gap: 0.03, body: { bend: -0.06, head: 0.12 }, pole: { R: [-1, -0.45, -0.35], L: [1, -0.45, -0.35] }, curl: 0.55 },
+    reach: { q: yawQ(-90), y: 0.02, z: 0.6, body: { drop: 0.56, back: 0.14, bend: 0.62, head: 0.05 }, pole: { R: [-1, -0.3, -0.1], L: [1, -0.3, -0.1] } } },
+  /* 鏟子（rusted_spade_01）：1.1 m，直立，鏟尖插進地面 8 cm；桿身是物品的 y 軸（0.37–0.92 m），頂端是 D 形握把。右手握桿身，提在身側，鏟面朝前下方。 */
+  shovel: { proxy: 'shovel', size: [0.168, 1.101, 0.046], dur: 1.25, grab: 0.5, hands: ['R'],
+    grips: { R: { g: [0, 0.62, -0.007], f: [1, 0, 0], palm: [0, 0, 1] } },
     hold: { q: basisQ([0, -0.907, -0.42], D(0.42, -0.91)), hand: [-0.235, 0.80, 0.07], body: { head: 0.05 }, pole: { R: [-0.25, 0, -1] }, curl: 0.9 },
-    reach: { q: yawQ(0), pos: [-0.16, 0.02, 0.44], body: { bend: 0.12, head: 0.15 }, pole: { R: [-1, -0.6, -0.4] } } },
-  /* 撬棍：1.4 m，直立；彎鉤在上。右手握住，提在身側，接近水平，底端朝前、彎鉤朝後。 */
-  crowbar: { proxy: 'crowbar', size: [0.31, 1.4, 0.422], dur: 1.35, grab: 0.55, hands: ['R'],
-    grips: { R: { g: [0, 0.85, 0], f: [1, 0, 0], palm: [0, 0, 1] } },
-    hold: { q: basisQ([0, -0.98, -0.2], D(0.2, -0.98)), hand: [-0.235, 0.8, 0.08], body: { head: 0.04 }, pole: { R: [-0.25, 0, -1] }, curl: 0.9 },
-    reach: { q: yawQ(0), pos: [-0.15, 0.02, 0.36], body: { drop: 0.04, back: 0.03, bend: 0.3, head: 0.3 }, pole: { R: [-1, -0.6, -0.4] } } },
-  /* 毛毯：折好的 0.6 x 0.16 x 0.42 m，放在 0.5 m 高的架上。雙手從兩側夾起，拿起後改成托在胸前。 */
-  blanket: { proxy: 'blanket', size: [0.6, 0.16, 0.42], dur: 1.3, grab: 0.55,
+    reach: { q: yawQ(0), pos: [-0.18, 0.02, 0.34], body: { drop: 0.22, back: 0.06, bend: 0.62, head: 0.3 }, pole: { R: [-1, -0.6, -0.4] } } },
+  /* 撬棍（crowbar_01）：0.72 m，平躺在地上；長軸是物品的 x 軸，+x 端是彎鉤，桿身中心在 y 0.027、z -0.04。
+     蹲下用右手從上面抓住中段，起身後垂在身側，彎鉤端朝前下方。 */
+  crowbar: { proxy: 'crowbar', size: [0.722, 0.053, 0.166], dur: 1.45, grab: 0.65, hands: ['R'],
+    grips: { R: { g: [-0.1, 0.027, -0.04], f: [0, 0, 1], palm: [0, -1, 0] } },
+    reachGrips: { R: { g: [-0.1, 0.027, -0.04], f: [0, -0.3, -1], palm: [0, -1, 0] } },
+    hold: { q: basisQ([0, -0.45, 0.89], [-1, 0, 0]), hand: [-0.235, 0.78, 0.06], body: { head: 0.04 }, pole: { R: [-0.25, 0, -1] }, curl: 0.95 },
+    reach: { q: yawQ(-90), pos: [-0.14, 0.02, 0.4], body: { drop: 0.62, back: 0.06, bend: 1.35, head: 0.4 }, pole: { R: [-1, -0.5, -0.2] } } },
+  /* 毛毯（tools/props 的 blanket.glb）：折好的 0.58 x 0.14 x 0.42 m，放在 0.5 m 高的架上。雙手從兩側夾起，拿起後改成托在胸前。 */
+  blanket: { proxy: 'blanket', size: [0.58, 0.141, 0.42], dur: 1.3, grab: 0.55,
     grips: { R: { g: [-0.17, 0, 0.02], f: [0, 0, 1], palm: [0, 1, 0] }, L: { g: [0.17, 0, 0.02], f: [0, 0, 1], palm: [0, 1, 0] } },
-    reachGrips: { R: { g: [-0.3, 0.07, -0.02], f: [0, -0.3, 1], palm: [1, 0, 0] }, L: { g: [0.3, 0.07, -0.02], f: [0, -0.3, 1], palm: [-1, 0, 0] } },
+    reachGrips: { R: { g: [-0.29, 0.065, -0.02], f: [0, -0.3, 1], palm: [1, 0, 0] }, L: { g: [0.29, 0.065, -0.02], f: [0, -0.3, 1], palm: [-1, 0, 0] } },
     hold: { q: yawQ(0), y: 0.98, back: 0.21, gap: 0.02, body: { head: 0.1 }, pole: { R: [-0.6, -1, -0.5], L: [0.6, -1, -0.5] }, curl: 0.35 },
-    reach: { q: yawQ(0), y: 0.5, z: 0.36, body: { drop: 0.16, back: 0.08, bend: 0.62, head: 0.3 }, pole: { R: [-0.8, -0.6, -0.4], L: [0.8, -0.6, -0.4] } } },
+    reach: { q: yawQ(0), y: 0.5, z: 0.33, body: { drop: 0.2, back: 0.05, bend: 0.78, head: 0.3 }, pole: { R: [-0.8, -0.6, -0.4], L: [0.8, -0.6, -0.4] } } },
 };
 
 /* per-character adjustments, filled in after looking at each pose */
 export const TUNE = {
-  stark: {}, stanlee: {}, gwen: {},
+  stark: {}, stanlee: {},
+  /* Gwen 手臂較短：每樣東西都要彎得更深才碰得到 */
+  gwen: { crowbar: { reach: { body: { drop: 0.64, back: 0.02, bend: 1.6, head: 0.45 } } }, shovel: { reach: { body: { drop: 0.26, back: 0.04, bend: 0.82, head: 0.35 } } },
+    heater: { reach: { body: { drop: 0.6, back: 0.1, bend: 0.8, head: 0.05 } } }, blanket: { reach: { body: { drop: 0.26, back: 0.02, bend: 1.0, head: 0.35 } } } },
 };

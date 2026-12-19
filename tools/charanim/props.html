@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>NOUS 物品預覽</title>
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/"}}</script>
+<style>body{margin:0;background:#222}</style></head>
+<body><script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+/* 物品預覽：window.props.shot(名稱, 鏡頭方向[x,y,z], 距離倍數) 回傳 PNG data URL */
+const r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); r.setSize(512, 512); r.outputColorSpace = THREE.SRGBColorSpace; r.toneMapping = THREE.ACESFilmicToneMapping; document.body.appendChild(r.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x6b7177); scene.environment = new THREE.PMREMGenerator(r).fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.8;
+const sun = new THREE.DirectionalLight(0xfff2e0, 2.5); sun.position.set(1, 2, 1.5); scene.add(sun);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), new THREE.MeshStandardMaterial({ color: 0x8d9298, roughness: 0.9 })); floor.rotation.x = -Math.PI / 2; scene.add(floor);
+const cam = new THREE.PerspectiveCamera(30, 1, 0.01, 50), cache = {};
+window.props = { async shot(name, dir = [1, 0.8, 1.2], k = 1) {
+  for (const n in cache) cache[n].visible = false;
+  const g = cache[name] ??= (await new GLTFLoader().loadAsync(`/assets/props/${name}.glb`)).scene; if (!g.parent) scene.add(g); g.visible = true;
+  const box = new THREE.Box3().setFromObject(g), c = box.getCenter(new THREE.Vector3()), s = box.getSize(new THREE.Vector3()).length();
+  cam.position.copy(c).add(new THREE.Vector3(...dir).normalize().multiplyScalar(s * 1.6 * k)); cam.lookAt(c); r.render(scene, cam); return r.domElement.toDataURL('image/png'); } };
+window.propsReady = true;
+</script></body></html>
