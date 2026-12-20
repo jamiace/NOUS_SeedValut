@@ -338,7 +338,7 @@ const _up = new THREE.Vector3(0, 1, 0), _v = new THREE.Vector3(), _q = new THREE
 /* a detailed stand-in for a stage object: the GLB's root sits at its bottom centre, lit like the characters, and casts their shadow */
 const propCache = new Map();
 /* character and prop GLBs are cached a day (Cache-Control max-age=86400): bump this whenever one is re-uploaded, or players keep the old animations */
-export const ASSET_V = '20261219';
+export const ASSET_V = '20261220';
 export function loadProp(name) {
   if (!propCache.has(name)) propCache.set(name, loader.loadAsync(`assets/props/${name}.glb?v=${ASSET_V}`).then(g => g.scene, e => { propCache.delete(name); throw e; }));
   return propCache.get(name).then(s => { const o = s.clone(); o.userData.prop = name; o.traverse(m => m.layers.enable(1));

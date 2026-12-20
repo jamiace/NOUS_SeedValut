@@ -9,7 +9,10 @@ const code = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(
 
 export class NousRoom {
   constructor(state, env) { let ice = DEFAULT_ICE; try { if (env.ICE_SERVERS) ice = JSON.parse(env.ICE_SERVERS); } catch {}
-    this.game = createGame({ STAGES, CROPS, ICE: ice }); this.open = 0; this.timer = null; }
+    /* the last variant per stage survives this object being reclaimed: loaded before any request, written through on every pick */
+    this.last = {}; state.blockConcurrencyWhile(async () => { this.last = (await state.storage.get('lastVariant')) || {}; });
+    const memo = { get: k => this.last[k], set: (k, v) => { this.last[k] = v; state.storage.put('lastVariant', this.last).catch(e => console.error('memo', e)); } };
+    this.game = createGame({ STAGES, CROPS, ICE: ice, memo }); this.open = 0; this.timer = null; }
   async fetch(req) {
     if (new URL(req.url).pathname === '/selftest') return this.selftest();
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('expected websocket', { status: 426 });

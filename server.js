@@ -31,7 +31,12 @@ const server = create((req, res) => {
 
 // ---------- sockets: the rules live in game.mjs ----------
 import('./game.mjs').then(({ createGame }) => {
-  const game = createGame({ STAGES, CROPS, ICE });
+  /* the last variant per room code and stage, kept in a file so a restart does not forget it */
+  const MEMO = path.join(__dirname, 'build/state/last_variant.json'); let last = {}; try { const o = JSON.parse(fs.readFileSync(MEMO, 'utf8')); if (o && typeof o === 'object' && !Array.isArray(o)) last = o; } catch {}
+  /* at most 500 entries, one per room code and stage (least recently written dropped); written to a temp file and renamed, so a crash mid-write cannot leave a broken file */
+  const memo = { get: k => Object.hasOwn(last, k) ? last[k] : undefined, set: (k, v) => { delete last[k]; last[k] = v; const ks = Object.keys(last); for (const x of ks.slice(0, Math.max(0, ks.length - 500))) delete last[x];
+    fs.mkdirSync(path.dirname(MEMO), { recursive: true }); fs.writeFileSync(MEMO + '.tmp', JSON.stringify(last)); fs.renameSync(MEMO + '.tmp', MEMO); } };
+  const game = createGame({ STAGES, CROPS, ICE, memo });
   const wss = new WebSocketServer({ server, maxPayload: 2 * 1024 * 1024 });
   wss.on('connection', ws => { const h = game.connect(ws); ws.on('message', raw => h.message(raw)); ws.on('close', () => h.close()); });
   setInterval(() => game.tick(), 100);

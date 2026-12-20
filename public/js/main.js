@@ -35,7 +35,7 @@ const H = {
   lobby: m => { lobby = m; solo = m.solo; roster.clear(); m.players.forEach(p => roster.set(p.id, p)); renderLobby(); renderMates(); if (m.phase === 'lobby' && stage) leaveGame(); },
   intro: () => playIntro(),
   fade: () => { $('#fade').style.opacity = 1; closeUI(); },
-  stage: m => enterStage(m),
+  stage: m => { if (m.st?.variant) try { const L = JSON.parse(localStorage.nousLast || '{}'); L[m.stage] = m.st.variant; localStorage.nousLast = JSON.stringify(L); } catch {} enterStage(m); }, /* this browser's last variant per stage, sent at join so even a new room avoids it */
   st: m => { if (m.stage !== stage) return; if (loadingStage) { lateSt = m.st; return; } /* kept for when the load is done */ st = m.st; mod?.apply(); renderHUD(); renderUI(); },
   pp: m => {
     serverOffset = m.now - Date.now();
@@ -70,7 +70,7 @@ function goLandscape() { if (!document.body.classList.contains('touch')) return;
 $('#in-name').value = localStorage.nousName || ''; $('#in-room').value = (qs.get('room') || '').toUpperCase();
 $('#join-form').addEventListener('submit', e => {
   e.preventDefault(); $('#join-err').textContent = ''; const name = $('#in-name').value.trim(); if (!name) return;
-  localStorage.nousName = name; connect({ t: 'join', name, room: $('#in-room').value.trim(), char: myChar, solo: !!qs.get('solo') });
+  localStorage.nousName = name; connect({ t: 'join', name, room: $('#in-room').value.trim(), char: myChar, solo: !!qs.get('solo'), last: (() => { try { return JSON.parse(localStorage.nousLast || '{}'); } catch { return {}; } })() });
 });
 $('#chars').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; myChar = localStorage.nousChar = b.dataset.char; send({ t: 'char', char: myChar }); });
 $('#btn-bot').onclick = () => send({ t: 'bot', on: !lobby?.players.some(p => p.bot) });

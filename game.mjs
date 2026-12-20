@@ -1,6 +1,9 @@
 // NOUS 末日種子庫 — room rules, shared by the Node server (server.js) and the Cloudflare Worker (cloud/worker.mjs).
 // createGame() knows nothing about HTTP: it is handed sockets (anything with send() and readyState) and told when to tick.
-export function createGame({ STAGES, CROPS, ICE }) {
+export function createGame({ STAGES, CROPS, ICE, memo }) {
+/* memo: where the last variant of each stage is kept per room code, so a replay never repeats it — the Durable Object's storage in the cloud
+   (outlives the room being reclaimed and redeploys), a file for server.js; without one, this process's memory */
+if (!memo) { const m = new Map(); memo = { get: k => m.get(k), set: (k, v) => { m.set(k, v); if (m.size > 500) m.delete(m.keys().next().value); } }; }
 const RECIPE = ['glutinous_rice', 'red_bean', 'peanut', 'mung_bean', 'lotus_seed', 'black_rice', 'jujube', 'longan'];
 const CHARS = ['stark', 'stanlee', 'gwen'];
 const P = { // prototype parameters (design doc v0.5)
@@ -10,13 +13,12 @@ const P = { // prototype parameters (design doc v0.5)
 
 // ---------- helpers ----------
 const rooms = new Map();
-const lastS1 = new Map(); // room code -> last S1 variant
 let nextId = 1;
 const now = () => Date.now();
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 /* S1 spots that are no stage mark: behind the expedition van (its hull collider Hull_036 ends at 7.61, 5.69; 0.95 m out, clear of the bumper), the rest shed's floor,
-   and the borrow log on the work shed bench (notebook__01) */
-const S1_SPOT = { vanRear: [6.85, 5.15], restSupply: [-11.5, 9.9], blanket: [-12, 9], log: [-14.06, -4.04] };
+   the snow at the tool room's open front (3.45 m out, clear of its floor and walls), and the borrow log on the work shed bench (notebook__01) */
+const S1_SPOT = { vanRear: [6.85, 5.15], toolRoomSnow: [9.75, -1.6], restSupply: [-11.5, 9.9], blanket: [-12, 9], log: [-14.06, -4.04] };
 const S1_ZH = { heater: 'Heater 加熱器', shovel: 'Shovel 鏟子', crowbar: 'Crowbar 撬棍', blanket: 'Blanket 毛毯', battery: 'Battery 電池' };
 const mark = (s, n) => { const p = STAGES[s].marks[n].p; return [p[0], p[2]]; };
 function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
@@ -47,15 +49,16 @@ class Room {
     for (const p of this.players.values()) { p.hand = null; p.busy = null; }
     if (stage === 'S1') {
       /* three replays (design doc v0.5): A tools scattered, B heater lent out to the van (the borrow log says so), C heater has a flat battery slot */
-      const last = this.lastVariant.S1 ?? lastS1.get(this.code); let v; do { v = 'ABC'[Math.floor(r() * 3)]; } while (v === last); this.lastVariant.S1 = v; lastS1.set(this.code, v); if (lastS1.size > 500) lastS1.delete(lastS1.keys().next().value); /* also outlives the room object (everyone left and came back with the same code) while this server process lives */
+      const v = this.pickVariant('S1', r);
       const [atVan, atRoom] = r() < 0.5 ? ['shovel', 'crowbar'] : ['crowbar', 'shovel']; // one tool by the van, the other in the tool room
-      const home = { heater: v === 'B' ? S1_SPOT.vanRear : mark('S1', 'heater'), [atVan]: mark('S1', 'shovel'), [atRoom]: mark('S1', 'crowbar'), blanket: S1_SPOT.blanket };
+      const home = { heater: v === 'B' ? S1_SPOT.vanRear : mark('S1', 'heater'), [atVan]: mark('S1', 'shovel'), [atRoom]: atRoom === 'shovel' ? S1_SPOT.toolRoomSnow : mark('S1', 'crowbar'), blanket: S1_SPOT.blanket };
+      /* the spade's tool-room spot is pushed into the snow at the tool room's open front: lying on the dark steel floor inside, the rusty spade could hardly be seen */
       const items = {}; for (const k in home) items[k] = { at: [...home[k]], home: [...home[k]], holder: null, placed: false };
       items.heater.power = v !== 'C';
       if (v === 'C') { const h = r() < 0.5 ? S1_SPOT.vanRear : S1_SPOT.restSupply; items.battery = { at: [...h], home: [...h], holder: null, placed: false }; }
       this.st = { variant: v, phase: 'frozen', melt: 0, push: 0, sides: { left: null, right: null }, items };
     } else if (stage === 'S2') {
-      let v; do { v = 'ABC'[Math.floor(r() * 3)]; } while (v === this.lastVariant.S2); this.lastVariant.S2 = v;
+      const v = this.pickVariant('S2', r);
       const f = shuffle([1, 2, 3], r), g = shuffle([1, 2, 3], r);
       this.priv = { fuse: v === 'B' ? { W: [f[0]], O: [g[0], g[1]] } : { W: [f[0], f[1]], O: [g[0]] } };
       this.st = { variant: v, slots: [true, false, false, false, false, false], tray: 0, found: 0, faces: { W: 0, O: 0 }, hold: { W: null, O: null }, faceHas: { W: false, O: false }, done: false };
@@ -69,6 +72,14 @@ class Room {
     for (const p of this.players.values()) { const m = mark(stage, names[i++ % names.length]); p.x = m[0]; p.z = m[1]; send(p.ws, { t: 'stage', stage, st: this.st, spawn: m, solo: this.solo }); }
     if (stage === 'S4') setTimeout(() => { if (this.stage === 'S4' && this.phase === 'play' && !this.st.deadline) { this.say('D41', '總部', '風暴快到了。能帶回幾種，就帶回幾種。'); this.st.deadline = now() + 4500 + P.s4Sec * 1000; this.st.startAt = now() + 4500; this.sync(); } }, 1500);
   }
+  /* A, B or C, never the one this room code played last (kept in memo, so also across the room being re-created or the server restarting) */
+  pickVariant(stage, r) { const key = this.code + ':' + stage; let last = this.lastVariant[stage]; if (last == null) try { last = memo.get(key); } catch (e) { console.error('memo', e); }
+    /* plus what each player's browser played last (join 'last'), in a new room too; never all three ruled out */
+    const avoid = new Set([last, ...this.list().map(p => p.last?.[stage])].filter(x => 'ABC'.includes(x) && x)); if (avoid.size > 2) avoid.clear(), avoid.add(last);
+    let v; do { v = 'ABC'[Math.floor(r() * 3)]; } while (avoid.has(v));
+    /* everyone in the room has now played v: their join hint is spent, or one version would stay ruled out for as long as they stay */
+    for (const p of this.list()) if (p.last) p.last[stage] = v;
+    this.lastVariant[stage] = v; try { memo.set(key, v); } catch (e) { console.error('memo', e); } return v; }
   buildS4(r, n) {
     const big = n >= 3;
     const types = big ? [...Array(24).fill('S'), ...Array(8).fill('L2'), ...Array(4).fill('L3')] : [...Array(18).fill('S'), ...Array(6).fill('L2')];
@@ -214,6 +225,19 @@ class Room {
     if (this.phase !== 'play') return;
     const st = this.st, S = this.stage, here = [p.x, p.z];
     const fn = this['act' + S]; if (fn && fn.call(this, p, m, st, here) !== false) this.sync();
+  }
+  /* S1 hints come only when someone asks for help (Q / 求助, design doc v0.5): headquarters points at the next step for this version, at most every 8 s */
+  hintS1() {
+    const st = this.st, I = st?.items, h = I?.heater, t = now(); if (!h || t < (this.hintAt || 0)) return;
+    const moved = h.holder != null || h.at[0] !== h.home[0] || h.at[1] !== h.home[1];
+    let text;
+    if (st.phase === 'melted') text = '門兩側各要一個人：一把鏟子、一把撬棍，一起出力。';
+    else if (st.phase !== 'frozen') return; /* no hint: the 8 s are not spent */
+    else if (h.power && (moved || I.battery?.placed)) text = '加熱器能用了，拿到大門前啟動。';
+    else if (!h.power && (this.said.has('C_empty') || moved)) text = '加熱器沒電，要換一顆電池。探險車和休息棚那邊有補給。';
+    else if (st.variant === 'B') text = '棚子裡有人用過取暖的東西……工作棚那個位置空了，桌上的借用簿也許有記錄。';
+    else text = '棚子裡有人用過取暖的東西。';
+    this.hintAt = t + 8000; this.bc({ t: 'say', who: '總部', text, key: 'hintS1' });
   }
   holdItem(p, items, key) { // generic one-hand pickup
     const it = Object.hasOwn(items, key) ? items[key] : null; if (!it || it.holder != null || it.placed || p.hand || p.busy) return false;
@@ -440,7 +464,7 @@ class Room {
       if (!room) { room = new Room(code); room.solo = !!m.solo; rooms.set(code, room); }
       if (room.players.size >= P.maxPlayers) return send(ws, { t: 'err', text: '房間已滿（最多 6 人）。' });
       if (room.phase !== 'lobby') return send(ws, { t: 'err', text: '這個房間正在遊戲中，請等本局結束。' });
-      p = { id: nextId++, ws, name: String(m.name || '隊員').slice(0, 12) || '隊員', char: CHARS.includes(m.char) ? m.char : CHARS[room.players.size % 3], ready: false, x: 0, z: 0, r: 0, a: 0, hand: null, busy: null };
+      p = { id: nextId++, ws, last: m.last && typeof m.last === 'object' ? { S1: String(m.last.S1 || '').slice(0, 1), S2: String(m.last.S2 || '').slice(0, 1) } : {}, name: String(m.name || '隊員').slice(0, 12) || '隊員', char: CHARS.includes(m.char) ? m.char : CHARS[room.players.size % 3], ready: false, x: 0, z: 0, r: 0, a: 0, hand: null, busy: null };
       room.players.set(p.id, p);
       send(ws, { t: 'hello', id: p.id, room: code, params: P, ice: ICE });
       return room.bc(room.lobbyMsg());
@@ -457,7 +481,7 @@ class Room {
       } break;
       case 'skip': if (room.phase === 'intro') room.skips.add(p.id); break;
       case 'act': room.act(p, m); break;
-      case 'ping': room.bc({ t: 'ping', id: p.id, name: p.name, kind: String(m.kind).slice(0, 12), x: +m.x || 0, z: +m.z || 0 }); break;
+      case 'ping': room.bc({ t: 'ping', id: p.id, name: p.name, kind: String(m.kind).slice(0, 12), x: +m.x || 0, z: +m.z || 0 }); if (room.phase === 'play' && room.stage === 'S1') room.hintS1(); break;
       // live voice: WebRTC signalling (offer / answer / ICE candidates) is passed to one named peer in the same room
       case 'rtc': { const q = room.players.get(+m.to); if (q && q !== p && m.d && JSON.stringify(m.d).length < 20000) send(q.ws, { t: 'rtc', from: p.id, d: m.d }); break; }
       // recorded clip: only used for peers the sender has no live connection to (m.to lists them)

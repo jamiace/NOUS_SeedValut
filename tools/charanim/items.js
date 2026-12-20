@@ -20,7 +20,7 @@ export const ITEMS = {
   shovel: { proxy: 'shovel', size: [0.168, 1.101, 0.046], dur: 1.25, grab: 0.5, hands: ['R'],
     grips: { R: { g: [0, 0.62, -0.007], f: [1, 0, 0], palm: [0, 0, 1] } },
     hold: { q: basisQ([0, -0.907, -0.42], D(0.42, -0.91)), hand: [-0.235, 0.80, 0.07], body: { head: 0.05 }, pole: { R: [-0.25, 0, -1] }, curl: 0.9 },
-    reach: { q: yawQ(0), pos: [-0.18, 0.02, 0.34], body: { drop: 0.22, back: 0.06, bend: 0.62, head: 0.3 }, pole: { R: [-1, -0.6, -0.4] } } },
+    reach: { q: yawQ(0), pos: [-0.18, 0.02, 0.34], body: { drop: 0.28, back: 0.06, bend: 0.62, head: 0.3 }, pole: { R: [-1, -0.6, -0.4] } } },
   /* 撬棍（crowbar_01）：0.72 m，平躺在工棚地板上；長軸是物品的 x 軸，+x 端是彎鉤，桿身中心在 y 0.027、z -0.04。
      蹲下用右手從上面抓住中段，起身後垂在身側，彎鉤端朝前下方。 */
   crowbar: { proxy: 'crowbar', size: [0.722, 0.053, 0.166], dur: 1.45, grab: 0.65, hands: ['R'],
@@ -51,7 +51,8 @@ ITEMS.shovel_flat = { ...ITEMS.shovel, dur: 1.45, grab: 0.65,
 /* per-character adjustments, filled in after looking at each pose */
 export const TUNE = {
   stark: {}, stanlee: {},
-  /* Gwen 手臂較短：每樣東西都要彎得更深才碰得到 */
-  gwen: { crowbar: { reach: { body: { drop: 0.77, back: 0.02, bend: 1.3, head: 0.4 } } }, shovel: { reach: { body: { drop: 0.26, back: 0.04, bend: 0.82, head: 0.35 } } },
-    heater: { reach: { body: { drop: 0.69, back: 0.1, bend: 0.8, head: 0.05 } } }, blanket: { reach: { body: { drop: 0.77, back: 0.02, bend: 1.3, head: 0.35 } } }, battery: { reach: { body: { drop: 0.68, back: 0.02, bend: 1.3, head: 0.15 } } }, shovel_flat: { reach: { body: { drop: 0.77, back: 0.02, bend: 1.3, head: 0.4 } } } }, /* 地上的東西比工棚地板版本低 0.095，蹲深 0.09（drop）；電池：頭低一點就好，不然脖子折太多 */
+  /* Gwen 手臂較短：蹲得更深（drop）才碰得到地上的東西；腰彎（bend）不超過 1.2、頭抬起來（head 負值）看著手，脖子才不會折成一團 */
+  gwen: { crowbar: { reach: { body: { drop: 0.8, back: 0.02, bend: 1.05, head: -0.35 } } }, shovel: { reach: { body: { drop: 0.3, back: 0.04, bend: 0.86, head: 0.1 } } },
+    heater: { reach: { body: { drop: 0.69, back: 0.1, bend: 0.8, head: 0.05 } } }, blanket: { reach: { body: { drop: 0.8, back: 0.02, bend: 1.2, head: -0.4 } } }, battery: { reach: { body: { drop: 0.8, back: 0.02, bend: 1.05, head: -0.35 } } },
+    shovel_flat: { reach: { body: { drop: 0.8, back: 0.02, bend: 1.05, head: -0.35 } } } },
 };

@@ -18,6 +18,9 @@ export const RIGS = {
 };
 
 const v3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z), X = v3(1, 0, 0);
+/* slerp that keeps b's sign (no shortest-way flip) */
+const slerpRaw = (a, b, t) => { const d = Math.max(-1, Math.min(1, a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w)), th = Math.acos(d), s = Math.sin(th);
+  const [ka, kb] = s < 1e-4 ? [1 - t, t] : [Math.sin((1 - t) * th) / s, Math.sin(t * th) / s]; return new THREE.Quaternion(a.x * ka + b.x * kb, a.y * ka + b.y * kb, a.z * ka + b.z * kb, a.w * ka + b.w * kb).normalize(); };
 const wp = o => o.getWorldPosition(v3()), wq = o => o.getWorldQuaternion(new THREE.Quaternion());
 export const ease = k => k * k * (3 - 2 * k);
 
@@ -64,6 +67,8 @@ export class Poser {
   }
   handFrame(k) { const s = this.S[k], h = wp(s.hand), f = wp(s.fingers[1][0]).sub(h).normalize(), side = wp(s.fingers[0][0]).sub(wp(s.fingers[s.fingers.length - 1][0])).normalize();
     side.sub(f.clone().multiplyScalar(side.dot(f))).normalize(); const palm = v3().crossVectors(f, side).multiplyScalar(k === 'L' ? 1 : -1).normalize(); return { f, side, palm }; }
+  /* forget the last frame's arm blend (start of a clip, or a pose not in a sequence) */
+  resetBlend() { this.blendPrev = new Map(); }
   reset() { for (const [b, s] of this.base) { b.quaternion.copy(s.q); b.position.copy(s.p); b.scale.copy(s.s); } this.model.updateMatrixWorld(true); }
   /* p: { drop, back, bend, lean, head, twist, hands: { L|R: { w, wrist, f, palm, pole, curl } } } — all in model space */
   apply(p) {
@@ -74,14 +79,26 @@ export class Poser {
     const n = this.spine.length; for (const b of this.spine) rotateWorld(b, new THREE.Quaternion().setFromAxisAngle(X, (p.bend || 0) / n));
     if (p.twist) for (const b of this.spine) rotateWorld(b, new THREE.Quaternion().setFromAxisAngle(v3(0, 1, 0), p.twist / n));
     if (p.head) { const hb = [...this.neck, this.head]; for (const b of hb) rotateWorld(b, new THREE.Quaternion().setFromAxisAngle(X, p.head / hb.length)); }
-    for (const k of ['L', 'R']) { const h = p.hands?.[k]; if (!h || !(h.w > 0)) continue; const s = this.S[k];
+    /* rest: a free hand (one-hand items) lays on its own knee while the body is bent, instead of swinging back with the torso */
+    const hands = { ...p.hands };
+    for (const k in p.rest || {}) { const w = p.rest[k]; if (hands[k] || !(w > 0)) continue; const sg = k === 'L' ? 1 : -1, knee = wp(this.S[k].shin);
+      /* a knee that comes up next to the shoulder (Stark crouching) would fold the arm flat and flip the elbow: keep the hand at least 0.6 arm from the shoulder, pushed out forward-down, smoothly */
+      const sh = wp(this.S[k].up), minD = this.S[k].armLen * 0.6; let want = knee.clone().add(v3(sg * 0.02, 0.075, -0.03)); const r = sh.distanceTo(want);
+      if (r < minD) want = sh.clone().add(want.clone().sub(sh).add(v3(sg * 0.04, -0.12, 0.1).multiplyScalar(1 - r / minD)).normalize().multiplyScalar(minD));
+      hands[k] = { w, wrist: want, f: v3(sg * 0.15, -0.35, 1).normalize(), palm: v3(0, -1, 0.15).normalize(), pole: v3(sg, -0.2, -0.6), curl: 0.25, thumb: 0.15 }; }
+    this.blendPrev ??= new Map();
+    for (const k of ['L', 'R']) { const h = hands[k]; if (!h || !(h.w > 0)) { for (const b of this.armBones(k)) this.blendPrev.delete(b); continue; } const s = this.S[k];
       const before = this.armBones(k).map(b => [b, b.quaternion.clone()]);
       const sh = wp(s.up), want = h.wrist, reach = sh.distanceTo(want);
       if (reach > s.armLen * 0.93) { const c = wp(s.clav), a = sh.clone().sub(c), b = want.clone().sub(c); const q = new THREE.Quaternion().setFromUnitVectors(a.clone().normalize(), b.clone().normalize()); const full = q.clone(); q.slerp(new THREE.Quaternion(), 1 - Math.min(1, (reach / s.armLen - 0.93) * 2.5) * 0.35); rotateWorld(s.clav, q); }
       this.ik(s.up, s.lo, s.hand, want, wp(s.up).add(h.pole));
       if (h.f && h.palm) this.orientHand(k, h.f, h.palm);
       this.curl(k, h.curl || 0, h.thumb ?? h.curl ?? 0);
-      if (h.w < 1) for (const [b, q0] of before) { const q = b.quaternion.clone(); b.quaternion.copy(q0).slerp(q, h.w); }
+      /* part-way blend from the unposed arm: the shorter way round, unless that moves more than 5 degrees from last frame's pose and the other way stays nearer (bake runs small steps in order):
+         when the two poses pass 180 degrees apart the shorter way switches sides and a hand would turn over in one frame */
+      if (h.w < 1) for (const [b, q0] of before) { const q = b.quaternion.clone(), qn = q.clone().set(-q.x, -q.y, -q.z, -q.w), short = slerpRaw(q0, q0.dot(q) >= 0 ? q : qn, h.w), other = slerpRaw(q0, q0.dot(q) >= 0 ? qn : q, h.w), pv = this.blendPrev.get(b);
+        const ang = x => 2 * Math.acos(Math.min(1, Math.abs(x.dot(pv)))), pick = pv && ang(short) > 0.09 && ang(other) < ang(short) ? other : short; b.quaternion.copy(pick); this.blendPrev.set(b, pick.clone()); }
+      else for (const [b] of before) this.blendPrev.set(b, b.quaternion.clone());
       this.model.updateMatrixWorld(true); }
     for (const { b, o, d } of this.follow) { const m = b.matrixWorld.clone().multiply(d), pm = o.parent.matrixWorld.clone().invert().multiply(m); pm.decompose(o.position, o.quaternion, o.scale); o.updateMatrixWorld(true); }
   }

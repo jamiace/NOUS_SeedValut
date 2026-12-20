@@ -48,6 +48,12 @@ function plan(P, name) {
   return { it, hands, grip, hold, reach, holdBody, reachBody, holdP, reachP };
 }
 
+/* the hand's turn from the reach grip to the hold grip, as a rotation: mixing the two finger directions straight across
+   goes through zero when they point opposite ways (crowbar, flat spade) and the hand would spin round in one frame */
+const frameQ = (f, p) => { const z = v3(...f).normalize(), y = v3(...p).sub(z.clone().multiplyScalar(v3(...p).dot(z))).normalize(), x = v3().crossVectors(y, z); return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z)); };
+function turnHand(g0, g1, k) { const q = frameQ(g0.f, g0.palm).slerp(frameQ(g1.f, g1.palm), k), m = new THREE.Matrix4().makeRotationFromQuaternion(q), e = m.elements;
+  return { f: [e[8], e[9], e[10]], palm: [e[4], e[5], e[6]] }; }
+
 /* pose parameters at time t */
 function at(P, pl, t) {
   const { it, hands, grip, hold, reach, holdBody, reachBody, holdP, reachP } = pl;
@@ -62,10 +68,13 @@ function at(P, pl, t) {
   for (const k of keys) { const r = reachBody[k] || 0, h = holdBody[k] || 0; body[k] = bodyK <= 0 && t <= tG ? r * -bodyK : lerp(r, h, Math.max(0, bodyK)); }
   const itemP = lerpV(reachP, holdP, itemK), itemQ = reach.q.clone().slerp(hold.q, itemK);
   const hp = {};
-  for (const k of hands) { const g0 = grip(k, 'reachGrips'), g1 = grip(k), mixA = (a, b) => a.map((x, i) => lerp(x, b[i], itemK)), g = { g: mixA(g0.g, g1.g), f: mixA(g0.f, g1.f), palm: mixA(g0.palm, g1.palm) }, G = v3(...g.g).applyQuaternion(itemQ).add(itemP), F = v3(...g.f).applyQuaternion(itemQ).normalize(), Pa = v3(...g.palm).applyQuaternion(itemQ).normalize();
+  for (const k of hands) { const g0 = grip(k, 'reachGrips'), g1 = grip(k), mixA = (a, b) => a.map((x, i) => lerp(x, b[i], itemK)), g = { g: mixA(g0.g, g1.g), ...turnHand(g0, g1, itemK) }, G = v3(...g.g).applyQuaternion(itemQ).add(itemP), F = v3(...g.f).applyQuaternion(itemQ).normalize(), Pa = v3(...g.palm).applyQuaternion(itemQ).normalize();
     const pole = lerpV(v3(...reach.pole[k]), v3(...hold.pole[k]), itemK);
     hp[k] = { w, wrist: P.wristFor(k, G, F, Pa, open), f: F, palm: Pa, pole, curl, thumb: curl }; }
-  return { ...body, hands: hp, itemP, itemQ };
+  /* the free hand rests on its knee in proportion to how far the body bends over */
+  const rest = {}, bendMax = Math.max(reachBody.bend || 0, holdBody.bend || 0);
+  if (bendMax > 0.3) for (const k of ['L', 'R']) if (!hands.includes(k)) rest[k] = Math.min(1, Math.max(0, body.bend / bendMax));
+  return { ...body, hands: hp, rest, itemP, itemQ };
 }
 
 const view = (name) => { const V = { front: [1.9, 1.35, 2.6], side: [-3.0, 1.2, 0.35], back: [-1.4, 1.9, -2.8], top: [0.01, 3.6, 0.6] }[name] || [1.9, 1.35, 2.6]; cam.position.set(...V); cam.lookAt(0, 0.85, 0.25); };
@@ -73,14 +82,22 @@ const view = (name) => { const V = { front: [1.9, 1.35, 2.6], side: [-3.0, 1.2, 
 window.lab = {
   async render(char, item, t, vw = 'front') {
     const P = await loadChar(char); if (!P.model.parent) scene.add(P.model); for (const c in chars) chars[c].model.visible = c === char;
-    const pl = plan(P, item), p = at(P, pl, t); P.apply(p);
+    const pl = plan(P, item), p = at(P, pl, t); P.resetBlend(); P.apply(p);
     if (!this.props) this.props = {}; for (const k in this.props) this.props[k].visible = false;
     /* the real prop (tools/props → /assets/props/<item>.glb); the box proxy only if it is missing */
     const pr = this.props[item] ??= await loader.loadAsync(`/assets/props/${ITEMS[item].proxy}.glb`) /* shovel_flat is the shovel */.then(g => g.scene, () => proxy(ITEMS[item].proxy)); if (!pr.parent) scene.add(pr); pr.visible = true; pr.position.copy(p.itemP); pr.quaternion.copy(p.itemQ);
     view(vw); renderer.render(scene, cam); return renderer.domElement.toDataURL('image/png');
   },
   /* how far each hand ends up from where the design wants its wrist (m), over the pick */
-  async miss(char, item, ts) { const P = await loadChar(char), pl = plan(P, item); return ts.map(t => { const p = at(P, pl, t); P.apply(p); return [t, ...Object.entries(p.hands).map(([k, h]) => k + ' ' + P.S[k].hand.getWorldPosition(v3()).distanceTo(h.wrist).toFixed(3) + ' w' + h.wrist.toArray().map(v => v.toFixed(2)))]; }); },
+  async miss(char, item, ts) { const P = await loadChar(char), pl = plan(P, item); return ts.map(t => { const p = at(P, pl, t); P.resetBlend(); P.apply(p); return [t, ...Object.entries(p.hands).map(([k, h]) => k + ' ' + P.S[k].hand.getWorldPosition(v3()).distanceTo(h.wrist).toFixed(3) + ' w' + h.wrist.toArray().map(v => v.toFixed(2)))]; }); },
+  /* heights of the knees (shin heads) and the body root in the pose that was last applied (m, feet at 0) */
+  async joints(char) { const P = await loadChar(char), y = o => +o.getWorldPosition(v3()).y.toFixed(3); return { kneeL: y(P.S.L.shin), kneeR: y(P.S.R.shin), root: y(P.root) }; },
+  /* largest elbow move between two frames over a pick (m), per arm: catches an IK elbow flipping over */
+  async elbows(char, item, fps = 60) { const P = await loadChar(char), pl = plan(P, item), it = ITEMS[item], prev = {}, max = { L: [0, 0], R: [0, 0] }; P.resetBlend();
+    for (let i = 0; i <= Math.round(it.dur * fps); i++) { const t = Math.min(it.dur, i / fps); P.apply(at(P, pl, t)); for (const k of ['L', 'R']) { const e = P.S[k].lo.getWorldPosition(v3()); if (prev[k]) { const d = e.distanceTo(prev[k]); if (d > max[k][0]) max[k] = [+d.toFixed(3), +t.toFixed(3)]; } prev[k] = e; } } return max; },
+  /* per-step rotation of each arm bone (deg) between t0 and t1: finds a bone that turns over in one step */
+  async turns(char, item, t0, t1, n = 20) { const P = await loadChar(char), pl = plan(P, item), bones = [...P.armBones('L'), ...P.armBones('R')].filter(b => !/Thumb|Index|Middle|Ring|Pinky|finger/i.test(b.name)); let prev = null; const out = []; P.resetBlend();
+    for (let i = 0; i <= n; i++) { const t = t0 + (t1 - t0) * i / n; P.apply(at(P, pl, t)); const q = bones.map(b => b.quaternion.clone()); if (prev) { let m = 0, nm = ''; q.forEach((x, j) => { const a = 2 * Math.acos(Math.min(1, Math.abs(x.dot(prev[j])))) * 57.3; if (a > m) { m = a; nm = bones[j].name; } }); out.push([+t.toFixed(3), +m.toFixed(1), nm]); } prev = q; } return out; },
   async info(char) { const P = await loadChar(char); const o = {}; for (const k of ['L', 'R']) { const s = P.S[k], f = P.handFrame(k); o[k] = { arm: s.armLen.toFixed(3), hand: s.handLen.toFixed(3), x: s.hand.getWorldPosition(v3()).x.toFixed(2), palm: f.palm.toArray().map(v => v.toFixed(2)), f: f.f.toArray().map(v => v.toFixed(2)), curl: s.curlSign, thumb: s.thumbSign }; } return { swapped: !!P.swapped, scale: P.scale, root: P.root.name, ...o }; },
   /* baked clips for one character: Pick_<item> (whole body) and Hold_<item> (arms only) */
   async bake(char, items = Object.keys(ITEMS), fps = 30) {
@@ -91,12 +108,12 @@ window.lab = {
     const tracks = [...idleT, ...extra];
     const out = [];
     for (const name of items) {
-      const pl = plan(P, name), it = ITEMS[name], n = Math.round(it.dur * fps) + 1, times = [], vals = tracks.map(() => []), item = [];
-      for (let i = 0; i < n; i++) { const t = Math.min(it.dur, i / fps); const p = at(P, pl, t); P.apply(p); times.push(+t.toFixed(4));
+      const pl = plan(P, name), it = ITEMS[name], n = Math.round(it.dur * fps) + 1, times = [], vals = tracks.map(() => []), item = []; P.resetBlend();
+      for (let i = 0; i < n; i++) { const t = Math.min(it.dur, i / fps); if (i) for (let s = 7; s >= 1; s--) P.apply(at(P, pl, t - s / (8 * fps))); /* small steps between frames keep the arm blend on one side */ const p = at(P, pl, t); P.apply(p); times.push(+t.toFixed(4));
         tracks.forEach((tr, j) => vals[j].push(...tr.o[tr.prop].toArray().map(v => +v.toFixed(6))));
         item.push([...p.itemP.toArray(), ...p.itemQ.toArray()].map(v => +v.toFixed(5))); }
       /* the item's place relative to the right hand at the end: it rides on that hand from then on */
-      const last = at(P, pl, it.dur); P.apply(last); const hb = P.S.R.hand, hp = hb.getWorldPosition(v3()), hq = hb.getWorldQuaternion(new THREE.Quaternion()), hqi = hq.clone().invert();
+      const last = at(P, pl, it.dur); P.resetBlend(); P.apply(last); const hb = P.S.R.hand, hp = hb.getWorldPosition(v3()), hq = hb.getWorldQuaternion(new THREE.Quaternion()), hqi = hq.clone().invert();
       const offP = last.itemP.clone().sub(hp).applyQuaternion(hqi), offQ = hqi.clone().multiply(last.itemQ);
       const armNodes = pl.hands.flatMap(k => P.armBones(k)).map(o => ({ o, node: nodeOf(o) })).filter(x => x.node != null);
       /* a track that never changes is stored as two keys */
