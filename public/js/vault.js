@@ -13,6 +13,8 @@ const px = (r, g, b, a = 255) => { const t = new THREE.DataTexture(new Uint8Arra
 // and CPU copies of geometry are released once they are on the GPU. `?raw` loads the source JPG / PNG and half-float maps instead.
 const RAW = new URLSearchParams(location.search).has('raw');
 let ktx = null;
+/* character shadows: up to SH_MAX lights at once, each with a SH_TILE square tile of one atlas (SH_COLS x SH_ROWS tiles) */
+export const SH_MAX = 12, SH_COLS = 4, SH_ROWS = 3, SH_TILE = 512;
 export const ktxLoader = renderer => ktx ??= new KTX2Loader().setTranscoderPath('/vendor/three/examples/jsm/libs/basis/').setWorkerLimit(3).detectSupport(renderer);
 const drop = function () { this.array = null; };
 // RGBA half-float pixels -> shared-exponent RGB9E5 (GL_RGB9_E5), in place of a texture's image data
@@ -50,17 +52,21 @@ ${NL ? `uniform vec4 uLPos[${NL}]; uniform vec3 uLCol[${NL}]; uniform vec4 uLDir
 ${NP ? `uniform vec3 uPPos[${NP}], uPMin[${NP}], uPMax[${NP}]; uniform float uPBlend[${NP}], uPInt[${NP}];` : ''}
 ${Array.from({ length: NP }, (_, i) => `uniform samplerCube tP${i};`).join(' ')}
 uniform float uPLod, uBounce, uDark; uniform vec3 uEnv, uDarkC, uDarkH;
-uniform sampler2D tSh0, tSh1; uniform mat4 uShM[2]; uniform vec4 uShK; uniform vec4 uShL[2]; uniform float uShDark;
+uniform sampler2D tSh; uniform vec4 uShP[${SH_MAX}], uShF[${SH_MAX}], uShR[${SH_MAX}], uShD[${SH_MAX}]; uniform int uShN; uniform float uShDark; /* per shadow: light position + k, map view forward + 1/tan(fov/2), view right + 1/range², spot direction × sharpness + offset */
+${NL ? `uniform vec4 uLSh[${Math.ceil(NL / 4)}];` : ''}
 varying vec3 vW; varying vec3 vN; varying vec4 vT; varying vec4 vUv; varying float vZ;
 
-// character shadow from one realtime light: the map holds the distance (m) from that light to the nearest character along each ray
-float shadowOf(sampler2D m, mat4 M, vec3 pw, float dist, float k) {
-  vec4 q = M * vec4(pw, 1.); if (q.w <= 0.) return 1.;
-  vec2 p = q.xy / q.w * .5 + .5, e = min(p, 1. - p); float edge = min(e.x, e.y); if (edge <= 0.) return 1.;
-  float ref = dist - .07, s = 0.; const float o = 1.2 / 1024.;
-  s += step(ref, texture2D(m, p + vec2(-o, -o * .4)).r); s += step(ref, texture2D(m, p + vec2(o * .4, -o)).r);
-  s += step(ref, texture2D(m, p + vec2(o, o * .4)).r); s += step(ref, texture2D(m, p + vec2(-o * .4, o)).r);
-  return 1. - k * smoothstep(0., .05, edge) * (1. - s * .25);
+// character shadow from light j of the shadow list: its tile of the atlas holds the distance (m) from that light to the nearest character along each ray.
+// Returns how much of pw is in the shadow, 0 to 1 (soft at the edges of the map's view)
+float shadowCov(int j, vec3 pw, float dist) {
+  if (uShP[j].w <= 0.) return 0.;
+  vec3 d = pw - uShP[j].xyz, F = uShF[j].xyz, R = uShR[j].xyz; float z = dot(d, F); if (z <= 0.) return 0.;
+  vec2 p = vec2(dot(d, R), dot(d, cross(R, F))) * (uShF[j].w / z) * .5 + .5, e = min(p, 1. - p); float edge = min(e.x, e.y); if (edge <= 0.) return 0.;
+  vec2 tile = vec2(float(j - (j / ${SH_COLS}) * ${SH_COLS}), float(j / ${SH_COLS})), a = (tile + p) / vec2(${SH_COLS}., ${SH_ROWS}.);
+  float ref = dist - .07, s = 0.; const vec2 o = 1.2 / vec2(${SH_COLS * SH_TILE}., ${SH_ROWS * SH_TILE}.);
+  s += step(ref, texture2D(tSh, a + vec2(-o.x, -o.y * .4)).r); s += step(ref, texture2D(tSh, a + vec2(o.x * .4, -o.y)).r);
+  s += step(ref, texture2D(tSh, a + vec2(o.x, o.y * .4)).r); s += step(ref, texture2D(tSh, a + vec2(-o.x * .4, o.y)).r);
+  return smoothstep(0., .05, edge) * (1. - s * .25);
 }
 
 vec2 relief(vec2 uv, vec3 eye) {
@@ -106,21 +112,29 @@ void main() {
   float NoV = clamp(dot(N, v), 0., 1.), fres = pow(1. - NoV, 4.);
   vec3 env = reflection(vW, reflect(-v, N), pr);
   vec3 col = (baked * diff + env * (1. / (rough2 + 1.)) * mix(spec, vec3(grazing), fres)) * occ;
-  float so0 = 0., so1 = 0.; /* how much of each character shadow covers this point (darkened by uShDark) */
+  /* each character-shadow map is read once per pixel; the light loop and the darkening below share it */
+  float shc[${SH_MAX}]; vec3 shL[${SH_MAX}];
+  for (int j = 0; j < ${SH_MAX}; j++) { shc[j] = 0.; shL[j] = vec3(0.); if (j >= uShN) continue;
+    vec3 L = uShP[j].xyz - vW; float d2 = max(dot(L, L), 6.1e-5), f = d2 * uShR[j].w; if (f >= 1.) continue;
+    float sm = clamp(1. - f * f, 0., 1.), dl = sqrt(d2); L /= dl; float sa = clamp(dot(uShD[j].xyz, L) + uShD[j].w, 0., 1.);
+    if (sm * sa <= 0.) continue; shc[j] = shadowCov(j, vW, dl); shL[j] = L; }
 ${NL ? `  for (int i = 0; i < ${NL}; i++) {
     vec3 L = uLPos[i].xyz - vW; float d2 = max(dot(L, L), 6.1e-5), f = d2 * uLPos[i].w; if (f >= 1.) continue;
     float sm = clamp(1. - f * f, 0., 1.), att = sm * sm / d2; L *= inversesqrt(d2);
     col += diff * occ * uLCol[i] * (uBounce * sm * sm / (d2 + 4.)); // light bounced around the room by this fixture (the bake holds the unpowered state only)
     float sa = clamp(dot(uLDir[i].xyz, L) * uLDir[i].w + uLAdd[i], 0., 1.); att *= sa * sa;
     float NoL = clamp(dot(N, L), 0., 1.); if (att * NoL <= 0.) continue;
-    if (i == 0 && uShK.x > 0. && uShL[0].w < .5) { float vs = shadowOf(tSh0, uShM[0], vW, sqrt(d2), uShK.x); att *= vs; so0 = (1. - vs) * sm * sa; } else if (i == 1 && uShK.y > 0. && uShL[1].w < .5) { float vs = shadowOf(tSh1, uShM[1], vW, sqrt(d2), uShK.y); att *= vs; so1 = (1. - vs) * sm * sa; }
+    int j = int(uLSh[i / 4][i - (i / 4) * 4]); if (j >= 0) att *= 1. - shc[j] * smoothstep(.005, .05, uShP[j].w); /* this light's own light is all gone in its character shadow (eased in over k 0.5–5 %, from where its tile starts being drawn, so it cannot pop) */
     vec3 H = normalize(L + v); float NoH = clamp(dot(N, H), 0., 1.), LoH = clamp(dot(L, H), 0., 1.);
     float dd = NoH * NoH * r2m1 + 1.00001, st = min(rough2 / (dd * dd * max(.1, LoH * LoH) * norm), 100.); /* URP clamps the specular term at 100 the same way, so a near light on a mirror-smooth surface cannot overflow the half-float buffer */
     col += (diff + spec * st) * uLCol[i] * (att * NoL);
   }` : ''}
-  if (uShL[0].w > .5 && uShK.x > 0.) so0 = 1. - shadowOf(tSh0, uShM[0], vW, length(vW - uShL[0].xyz), uShK.x);
-  if (uShL[1].w > .5 && uShK.y > 0.) so1 = 1. - shadowOf(tSh1, uShM[1], vW, length(vW - uShL[1].xyz), uShK.y);
-  col *= 1. - uShDark * max(so0, so1);
+  /* baked lamps have no light of their own to take away: their character shadow darkens by the lamp's share of the light on the character it lights most; where two overlap they add up */
+  float so = 0.;
+  for (int j = 0; j < ${SH_MAX}; j++) { if (j >= uShN) break; /* shL = direction to the light (baked lamps have no range or cone falloff); a surface facing away from the light gets no shadow from it */
+    if (uShR[j].w > 0.) continue; /* a realtime light's shadow is already its own light taken away (light loop above); darkening it again would count it twice */
+    so += uShP[j].w * smoothstep(.005, .05, uShP[j].w) * shc[j] * clamp(dot(N, shL[j]) * 5., 0., 1.); } /* eased in from 0.5 %, where its tile starts being drawn */
+  col *= 1. - uShDark * min(1., so);
   vec3 direct = col - (baked * diff + env * (1. / (rough2 + 1.)) * mix(spec, vec3(grazing), fres)) * occ;
   col += emission;
   col = mix(uFogColor, col, clamp(exp(-uFogDensity * vZ), 0., 1.));
@@ -213,7 +227,7 @@ export class Stage {
     const realtime = U.lights.map((l, i) => ({ ...l, i })).filter(l => l.group.startsWith('05') && (l.type === 'point' || l.type === 'spot'));
     const NL = this.NL = Math.min(24, realtime.length + (name === 'S1' ? 8 : 0)), /* S1: room for the six bollard lights and two beacons added in code, so every one is lit at any distance */ probes = this.probes = U.probes.map((p, i) => ({ ...p, i })).sort((a, b) => b.importance - a.importance || a.size[0] * a.size[1] * a.size[2] - b.size[0] * b.size[1] * b.size[2]), NP = probes.length;
     const R = U.render, S = this.shared = {
-      tSh0: { value: null }, tSh1: { value: null }, uShM: { value: [new THREE.Matrix4(), new THREE.Matrix4()] }, uShK: { value: new THREE.Vector4() }, uShL: { value: [new THREE.Vector4(), new THREE.Vector4()] }, uShDark: { value: 0.7 },
+      tSh: { value: null }, ...Object.fromEntries(['uShP', 'uShF', 'uShR', 'uShD'].map(k => [k, { value: Array.from({ length: SH_MAX }, () => new THREE.Vector4()) }])), uShN: { value: 0 }, uLSh: { value: Array.from({ length: Math.max(1, Math.ceil(NL / 4)) }, () => new THREE.Vector4(-1, -1, -1, -1)) }, uShDark: { value: 0.7 },
       tIrr: { value: null }, uPower: { value: new THREE.Vector4(0, 0, 0, 0) }, uDebug: { value: 0 },
       uFogColor: { value: lin(R.fogColor) }, uFogDensity: { value: R.fog ? R.fogDensity : 0 },
       uLPos: { value: Array.from({ length: NL }, () => new THREE.Vector4(0, 0, 0, 1e6)) }, uLCol: { value: Array.from({ length: NL }, () => new THREE.Vector3()) },
@@ -325,10 +339,13 @@ export class Stage {
   assign(focus) {
     const on = this.lights.filter(l => l.on && l.intensity > 0), S = this.shared;
     if (on.length > this.NL) { on.forEach(l => l.score = Math.max(0, l.p.distanceTo(focus) - l.range)); on.sort((a, b) => a.score - b.score); on.length = this.NL; }
-    /* the lights that cast character shadows sit in slots 0 and 1, where the shader looks their maps up */
-    { const sh = this.shLights || [], K = S.uShK.value, SL = S.uShL.value; K.set(0, 0, 0, 0); SL[0].w = 0; SL[1].w = 0; sh.forEach((l, i) => { if (!l) return; if (l.shadowOnly) { SL[i].set(l.p.x, l.p.y, l.p.z, 1); K.setComponent(i, l.shK || 0); return; } const j = on.indexOf(l); if (j < 0) return; const o = on[i]; on[i] = l; on[j] = o; K.setComponent(i, l.shK || 0); }); }
+    /* the character shadows: each light's place in the shadow list (its atlas tile), how far it reaches and which way it points (world.js picks them and draws the tiles) */
+    { const sh = this.shLights || []; S.uShN.value = sh.length; sh.forEach((l, j) => { const rg = l.shadowOnly ? 0 : l.range * (l.grid ? this.reach : 1);
+        S.uShP.value[j].set(l.p.x, l.p.y, l.p.z, l.shD || 0); S.uShR.value[j].w = rg ? 1 / (rg * rg) : 0; if (l.shadowOnly) S.uShD.value[j].set(0, 0, 0, 1); else S.uShD.value[j].set(l.dir.x * l.dir.w, l.dir.y * l.dir.w, l.dir.z * l.dir.w, l.add); });
+      const want = sh.filter(l => !l.shadowOnly && l.on && l.intensity > 0); /* a light that has just gone out keeps its shadow fading, but has no light to take away and gets no slot */ for (const l of want) if (!on.includes(l)) { /* a shadow-casting realtime light always gets a light slot, in place of the farthest one without a shadow */ for (let i = on.length - 1; i >= 0; i--) if (!want.includes(on[i])) { on[i] = l; break; } } }
     this.live = on;
-    for (let i = 0; i < this.NL; i++) { const l = on[i]; if (!l) { S.uLPos.value[i].set(0, 0, 0, 1e6); S.uLCol.value[i].set(0, 0, 0); continue; }
+    for (let i = 0; i < this.NL; i++) { const l = on[i]; if (!l) { S.uLPos.value[i].set(0, 0, 0, 1e6); S.uLCol.value[i].set(0, 0, 0); S.uLSh.value[i >> 2].setComponent(i & 3, -1); continue; }
+      S.uLSh.value[i >> 2].setComponent(i & 3, this.shLights?.indexOf(l) ?? -1);
       const rg = l.range * (l.grid ? this.reach : 1); S.uLPos.value[i].set(l.p.x, l.p.y, l.p.z, 1 / (rg * rg)); S.uLCol.value[i].set(l.color.r * l.intensity, l.color.g * l.intensity, l.color.b * l.intensity); S.uLDir.value[i].copy(l.dir); S.uLAdd.value[i] = l.add; }
   }
   dispose() { this.disposables.forEach(d => d.dispose()); this.pmrem?.forEach(t => t.dispose()); this.equi?.forEach(t => t.dispose()); }
