@@ -276,13 +276,20 @@ export class World {
       if (sl(lx, ldx, -b.hw, b.hw) && sl(lz, ldz, -b.hd, b.hd)) return false; } return true; }
   renderShadows() { const st = this.stage, r = this.renderer, S = st.shared, cam = this.shCam, c = new THREE.Vector3(), v = new THREE.Vector3(); S.tSh0.value = this.shRT[0].texture; S.tSh1.value = this.shRT[1].texture; if (!this.shJobs) return;
     const bg = this.scene.background, col = r.getClearColor(new THREE.Color()), al = r.getClearAlpha(); let drew = false;
-    this.shJobs.forEach((t, i) => { if (!t || !t[2].length) return; const [, l, near, rg] = t; c.set(0, 0, 0); for (const a of near) c.add(v.set(a.x, 0.95, a.z)); c.multiplyScalar(1 / near.length);
-      cam.position.copy(l.p); v.subVectors(c, l.p).normalize(); cam.up.set(0, Math.abs(v.y) > 0.95 ? 0 : 1, Math.abs(v.y) > 0.95 ? 1 : 0); cam.lookAt(c); let ang = 0.15;
-      for (const a of near) { const w = new THREE.Vector3(a.x - l.p.x, 0.95 - l.p.y, a.z - l.p.z), d = w.length(); ang = Math.max(ang, Math.acos(Math.min(1, Math.max(-1, w.dot(v) / d))) + Math.asin(Math.min(1, 1.25 / Math.max(d, 1.25)))); }
+    /* the map's view has to take in every character it shadows: the corners of each one's box (0.7 x 1.85 m), seen from the light.
+       Characters on opposite sides of a lamp do not fit in one view (it would need over 150 degrees and cut their shadows off in a straight line),
+       so the local player goes in first and the others only while they still fit; one left out casts nothing from this light rather than half a shadow */
+    const MAXF = 150 * Math.PI / 180, corners = a => [-0.35, 0.35].flatMap(dx => [-0.35, 0.35].flatMap(dz => [0, 1.85].map(y => new THREE.Vector3(a.x + dx - l0.x, y - l0.y, a.z + dz - l0.z).normalize()))); let l0;
+    const cone = set => { const m = new THREE.Vector3(), ds = set.flatMap(corners); for (const d of ds) m.add(d); if (m.lengthSq() < 1e-6) return [m, Math.PI]; m.normalize(); let ang = 0; for (const d of ds) ang = Math.max(ang, Math.acos(Math.min(1, Math.max(-1, d.dot(m))))); return [m, ang]; };
+    this.shJobs.forEach((t, i) => { if (!t || !t[2].length) return; const [, l, near, rg] = t; l0 = l.p;
+      const order = [...near].sort((a, b) => (b.local ? 1 : 0) - (a.local ? 1 : 0) || ((a.x - l.p.x) ** 2 + (a.z - l.p.z) ** 2) - ((b.x - l.p.x) ** 2 + (b.z - l.p.z) ** 2)), inc = [];
+      for (const a of order) { const [, ang] = cone([...inc, a]); if (!inc.length || ang * 2 + 0.1 <= MAXF) inc.push(a); }
+      const [dir, ang] = cone(inc); cam.position.copy(l.p); v.copy(dir); c.copy(l.p).add(dir); cam.up.set(0, Math.abs(v.y) > 0.95 ? 0 : 1, Math.abs(v.y) > 0.95 ? 1 : 0); cam.lookAt(c);
       cam.fov = Math.min(150, Math.max(24, ang * 2 * 180 / Math.PI + 6)); cam.aspect = 1; cam.near = 0.05; cam.far = rg * 1.3; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
       S.uShM.value[i].multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse); this.shMat.uniforms.uLp.value.copy(l.p);
       if (!drew) { drew = true; this.scene.background = null; this.scene.overrideMaterial = this.shMat; r.setClearColor(new THREE.Color(1e4, 1e4, 1e4), 1); }
-      r.setRenderTarget(this.shRT[i]); r.clear(); r.render(this.scene, cam); });
+      const out = [...this.avatars.values()].filter(a => a.group.visible && !inc.includes(a)); for (const a of out) a.group.visible = false;
+      r.setRenderTarget(this.shRT[i]); r.clear(); r.render(this.scene, cam); for (const a of out) a.group.visible = true; });
     if (drew) { this.scene.overrideMaterial = null; this.scene.background = bg; r.setClearColor(col, al); } }
   // floor plane y = 0 seen from its mirror camera, clipped at the floor (oblique near plane)
   renderMirror(cam) { const A = this.air.material.uniforms, P = this.stage.shared.uPower.value; if ((P.w > .5 && P.x < .5) || this.noMirror) { A.uRefl.value = 0; return; }
