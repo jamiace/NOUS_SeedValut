@@ -114,11 +114,23 @@ export class World {
     this.air = new FullScreenQuad(new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: AIR_FRAG, depthTest: false, depthWrite: false, uniforms: { tColor: { value: this.rt.texture }, tDepth: { value: this.rt.depthTexture }, uInvVP: { value: new THREE.Matrix4() }, uVP: { value: new THREE.Matrix4() }, uCam: { value: new THREE.Vector3() },
       uPower: { value: new THREE.Vector4() }, uNVPos: { value: [0, 1, 2, 3].map(() => new THREE.Vector4()) }, uNVCol: { value: [0, 1, 2, 3].map(() => new THREE.Vector3()) }, uNVCount: { value: 0 }, uP11: { value: 1 }, uNear: { value: 0.1 }, uFar: { value: 300 }, uRes: { value: new THREE.Vector2(4, 4) }, uSsr: { value: new THREE.Vector4(0.45, 0.72, 0.3, 0.34) }, tRefl: { value: null }, uReflVP: { value: new THREE.Matrix4() }, uRefl: { value: 0 } } }));
     /* character shadows: for the two realtime lights that matter most to the characters, the distance from the light to the nearest character (characters only, layer 1) */
-    this.shRT = new THREE.WebGLRenderTarget(SH_COLS * SH_TILE, SH_ROWS * SH_TILE, { type: THREE.HalfFloatType, format: THREE.RedFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: true }); /* one tile per shadow-casting light */
+    /* one tile per shadow-casting light. r = distance to the nearest character, g = distance to the nearest wall (the stage's own walls, layer 2): a character only shadows what the light can reach past the walls.
+       Both are kept with MIN blending (no depth buffer), so the walls do not hide a character from r and the characters do not hide a wall from g */
+    this.shRT = new THREE.WebGLRenderTarget(SH_COLS * SH_TILE, SH_ROWS * SH_TILE, { type: THREE.HalfFloatType, format: THREE.RGFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false });
     this.shCam = new THREE.PerspectiveCamera(); this.shCam.layers.set(1); this.shPick = []; this.noShadow = new URLSearchParams(location.search).has('noshadow');
-    this.shMat = new THREE.ShaderMaterial({ uniforms: { uLp: { value: new THREE.Vector3() } }, side: THREE.DoubleSide,
+    const minBlend = { blending: THREE.CustomBlending, blendEquation: THREE.MinEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, depthTest: false, depthWrite: false };
+    this.shMat = new THREE.ShaderMaterial({ uniforms: { uLp: { value: new THREE.Vector3() } }, side: THREE.DoubleSide, ...minBlend,
       vertexShader: '#include <common>\n#include <skinning_pars_vertex>\nvarying vec3 vWp;\nvoid main(){\n#include <skinbase_vertex>\n#include <begin_vertex>\n#include <skinning_vertex>\nvec4 w = modelMatrix * vec4(transformed, 1.); vWp = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
-      fragmentShader: 'uniform vec3 uLp; varying vec3 vWp; void main(){ gl_FragColor = vec4(vec3(length(vWp - uLp)), 1.); }' });
+      fragmentShader: 'uniform vec3 uLp; varying vec3 vWp; void main(){ gl_FragColor = vec4(length(vWp - uLp), 1e4, 1e4, 1.); }' });
+    /* the walls change only when something in them moves (a door, a prop), so each light keeps its wall map in its own slot of a second atlas and redraws it only when its view or the walls change;
+       every frame it is copied into the g channel of the light's tile */
+    this.shWallMat = new THREE.ShaderMaterial({ uniforms: this.shMat.uniforms, side: THREE.DoubleSide, ...minBlend,
+      vertexShader: 'varying vec3 vWp;\nvoid main(){ vec4 w = modelMatrix * vec4(position, 1.); vWp = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+      fragmentShader: 'uniform vec3 uLp; varying vec3 vWp; void main(){ gl_FragColor = vec4(length(vWp - uLp), 0., 0., 1.); }' });
+    this.shWRT = new THREE.WebGLRenderTarget(SH_COLS * SH_TILE, SH_ROWS * SH_TILE, { type: THREE.HalfFloatType, format: THREE.RedFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false });
+    this.shBlit = new FullScreenQuad(new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, ...minBlend, uniforms: { tW: { value: this.shWRT.texture }, uSlot: { value: new THREE.Vector4() } },
+      fragmentShader: 'uniform sampler2D tW; uniform vec4 uSlot; varying vec2 vUv; void main(){ gl_FragColor = vec4(1e4, texture2D(tW, uSlot.xy + vUv * uSlot.zw).r, 1e4, 1.); }' }));
+    this.shSlot = new Map(); this.shSlotBy = []; this.shWalls = []; /* shSlotBy[k]: the light whose walls slot k holds now */
     this.rtR = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }); this.vcam = new THREE.PerspectiveCamera(); this.air.material.uniforms.tRefl.value = this.rtR.texture;
     this.bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.24, 0, 1.0);
     this.grade = new FullScreenQuad(new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: GRADE_FRAG, depthTest: false, depthWrite: false, uniforms: { tColor: { value: this.rtB.texture }, uExp: { value: 1 }, uContrast: { value: 1 }, uSat: { value: 1 }, uVigI: { value: 0 }, uVigS: { value: 0.5 }, tLut: { value: null }, uLut: { value: 0 }, uLo: { value: -13 }, uHi: { value: 7 }, uN: { value: 48 }, uTrim: { value: 1 } } }));
@@ -148,6 +160,14 @@ export class World {
     const st = new Stage(this.renderer); try { await st.load(name, onProgress); } catch (e) { try { st.dispose(); } catch (_) { /* half-built: dispose what it holds */ } throw e; } /* a failed load frees what it built, so a retry on a phone short of memory does not stack a second copy */ this.stage = st; const U = st.U;
     this.noMirror = this.noMirrorAll || name === 'S1'; // S1 is snow: no floor reflection pass (art direction)
     this.stageRoot = st.root; this.scene.add(st.root); this.scene.background = st.background;
+    /* what stops a lamp's light, for character shadows (layer 2): the buildings, the snow banks and the props standing in them. Not the decks (flat floors, they only receive), not ice, glass, decals, signs or light strips
+       (light passes, or they sit on the lamp), not the cliffs and rocks round the edge, not the lamps' own fittings, and not what players carry (it moves with them) */
+    this.shWalls = []; this.shSlot = new Map(); this.shSlotBy = []; const skipCls = /^(deck|ice|glass|stripe|shine)$/, carried = /^(Heater|Crowbar|rusted_spade|Battery|Cargo\d+|Slot\d+|Scanner)/i, edge = /^(rock_face|coastal_cliff|sconce|bus)_/;
+    st.root.traverse(o => { if (!o.isMesh || o.isInstancedMesh || o.isSkinnedMesh || !o.name || o.layers.isEnabled(1)) return; const mt = Array.isArray(o.material) ? o.material[0] : o.material; if (mt && (mt.transparent || mt.depthWrite === false)) return;
+      const n = o.name, mg = /^merged\.(.*)$/.exec(n); let ok;
+      if (mg) ok = mg[1].startsWith('source_') ? !edge.test(mg[1].slice(7)) : !skipCls.test(mg[1].split('_')[0]) && !/sign/i.test(mg[1]);
+      else { const part = /^([^.]+)\.([A-Za-z]+)$/.exec(n); ok = part ? !skipCls.test(part[2]) && part[2] !== 'sign' && !carried.test(part[1]) : /__\d+$/.test(n) && !edge.test(n) && !carried.test(n); }
+      if (ok) { o.layers.enable(2); this.shWalls.push(o); } });
     const g = U.grade, ca = g.ColorAdjustments || {}, u = this.grade.material.uniforms;
     u.uExp.value = 2 ** (ca.postExposure || 0); u.uContrast.value = 1 + (ca.contrast || 0) / 100; u.uSat.value = 1 + (ca.saturation || 0) / 100; u.uVigI.value = g.Vignette?.intensity || 0; u.uVigS.value = g.Vignette?.smoothness || 0.5;
     const b = g.Bloom || { intensity: 0, threshold: 1, scatter: 0.7 }; this.bloom.strength = b.intensity; this.bloom.threshold = b.threshold; this.bloom.radius = 0; const k = [1, .8, .6, .4, .2].map((w, i) => w * b.scatter ** i), sum = k.reduce((a, c) => a + c, 0);
@@ -171,7 +191,7 @@ export class World {
   setCircuits(on) { if (!this.stage) return; let m = 0; for (let c = 1; c <= 6; c++) if (on(c)) m |= 1 << (c - 1); this.stage.setMask(m); this.lampT = 0; }
   clearStage() {
     if (this.stage) { this.scene.remove(this.stage.root); this.stage.dispose(); }
-    this.stage = null; this.stageRoot = null; this.dyn.clear(); this.pivots = new Map(); this.colliders = []; this.floors = []; this.tweens = []; this.markers = []; this.lampGate = () => true;
+    this.stage = null; this.stageRoot = null; this.shWalls = []; this.shSlot = new Map(); this.shSlotBy = []; this.dyn.clear(); this.pivots = new Map(); this.colliders = []; this.floors = []; this.tweens = []; this.markers = []; this.lampGate = () => true;
     this.pool?.forEach(p => p.intensity = 0); this.spots?.forEach(p => p.intensity = 0); this.scene.environment = null;
   }
   mkCollider(n, x, z, w, d, yaw = 0, y0 = 0, y1 = 3) { const a = yaw * Math.PI / 180; return { n, x, z, hw: w / 2, hd: d / 2, c: Math.cos(a), s: Math.sin(a), y0, y1 }; }
@@ -294,16 +314,31 @@ export class World {
     const cone = set => { const m = new THREE.Vector3(), ds = set.flatMap(corners); for (const d of ds) m.add(d); if (m.lengthSq() < 1e-6) return [m, Math.PI]; m.normalize(); let ang = 0; for (const d of ds) ang = Math.max(ang, Math.acos(Math.min(1, Math.max(-1, d.dot(m))))); return [m, ang]; };
     /* all the tiles share one target: clear it once, then draw each tile into its own viewport without the renderer clearing the whole target again */
     const ac = r.autoClear; r.autoClear = false; r.setRenderTarget(this.shRT); r.setClearColor(new THREE.Color(1e4, 1e4, 1e4), 1); r.clear();
+    /* the walls' state: where each is and whether it is shown (a door swinging or melting, a prop pushed); any change redraws every wall map */
+    let wver = 0; this.shWalls.forEach((o, k) => { let vis = o.visible; for (let q = o.parent; vis && q; q = q.parent) vis = q.visible; const e = o.matrixWorld.elements; wver += (k + 1) * ((vis ? 1 : 0) + e[0] * 3.1 + e[2] * 5.3 + e[12] * 7.7 + e[13] * 11.3 + e[14] * 13.9); });
+    const owner = new Array(SH_MAX).fill(null), used = new Set(this.shJobs.map(t => t && this.shSlot.get(t[1])?.slot).filter(k => k != null));
     this.shJobs.forEach((t, i) => { if (!t || !t[2].length || t[0] < 0.005) return; /* a light fading in or out below 0.5 % would darken by at most 0.35 %: its tile stays clear (no shadow) and is not drawn */ const [, l, near, rg] = t; l0 = l.p;
       const order = [...near].sort((a, b) => (b.local ? 1 : 0) - (a.local ? 1 : 0) || ((a.x - l.p.x) ** 2 + (a.z - l.p.z) ** 2) - ((b.x - l.p.x) ** 2 + (b.z - l.p.z) ** 2)), inc = [];
       for (const a of order) { const [, ang] = cone([...inc, a]); if (!inc.length || ang * 2 + 0.1 <= MAXF) inc.push(a); }
-      const [dir, ang] = cone(inc); cam.position.copy(l.p); v.copy(dir); c.copy(l.p).add(dir); cam.up.set(0, Math.abs(v.y) > 0.95 ? 0 : 1, Math.abs(v.y) > 0.95 ? 1 : 0); cam.lookAt(c);
-      cam.fov = Math.min(150, Math.max(24, ang * 2 * 180 / Math.PI + 6)); cam.aspect = 1; cam.near = 0.05; cam.far = rg * 1.3; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
+      const [dir, ang] = cone(inc), want = Math.min(150, Math.max(24, ang * 2 * 180 / Math.PI + 6));
+      /* keep last frame's view while every character still fits in it (1 degree inside its edge) and it is not more than 1.6 times as wide as needed; a new view gets 14 degrees to spare, so walking does not redraw it every frame */
+      let rec = this.shSlot.get(l); const fits = rec && rec.ver === wver && rec.far === rg * 1.3 && owner[rec.slot] == null && this.shSlotBy[rec.slot] === l && rec.fov <= want * 1.6 + 1e-6 && inc.flatMap(corners).every(d => d.angleTo(rec.dir) <= (rec.fov / 2 - 1) * Math.PI / 180);
+      if (!fits) { const slot = rec && owner[rec.slot] == null ? rec.slot : [...Array(SH_MAX).keys()].find(k => owner[k] == null && !used.has(k)) ?? [...Array(SH_MAX).keys()].find(k => owner[k] == null);
+        rec = { slot, dir: dir.clone(), fov: Math.min(150, want + 14), far: rg * 1.3, ver: wver, q: null }; this.shSlot.set(l, rec); }
+      owner[rec.slot] = l; cam.position.copy(l.p);
+      if (rec.q) cam.quaternion.copy(rec.q); else { v.copy(rec.dir); c.copy(l.p).add(rec.dir); cam.up.set(0, Math.abs(v.y) > 0.95 ? 0 : 1, Math.abs(v.y) > 0.95 ? 1 : 0); cam.lookAt(c); }
+      cam.fov = rec.fov; cam.aspect = 1; cam.near = 0.05; cam.far = rec.far; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
       /* the map's view for the shader: forward and 1/tan(fov/2), right (its w is the light's 1/range², set in vault.js assign) */
       const e = cam.matrixWorld.elements; S.uShF.value[i].set(-e[8], -e[9], -e[10], cam.projectionMatrix.elements[5]); S.uShR.value[i].x = e[0]; S.uShR.value[i].y = e[1]; S.uShR.value[i].z = e[2]; this.shMat.uniforms.uLp.value.copy(l.p);
       if (!drew) { drew = true; this.scene.background = null; this.scene.overrideMaterial = this.shMat; r.setClearColor(new THREE.Color(1e4, 1e4, 1e4), 1); }
       const out = [...this.avatars.values()].filter(a => a.group.visible && !inc.includes(a)); for (const a of out) a.group.visible = false;
-      this.shRT.viewport.set((i % SH_COLS) * SH_TILE, Math.floor(i / SH_COLS) * SH_TILE, SH_TILE, SH_TILE); r.setRenderTarget(this.shRT); r.render(this.scene, cam); for (const a of out) a.group.visible = true; });
+      this.shRT.viewport.set((i % SH_COLS) * SH_TILE, Math.floor(i / SH_COLS) * SH_TILE, SH_TILE, SH_TILE); r.setRenderTarget(this.shRT); r.render(this.scene, cam); for (const a of out) a.group.visible = true;
+      /* the walls, as seen from this light, drawn into its slot only when the view is new; nothing within 0.3 m of the light counts (its own fitting) */
+      const sx = (rec.slot % SH_COLS) * SH_TILE, sy = Math.floor(rec.slot / SH_COLS) * SH_TILE;
+      if (!rec.q) { rec.q = cam.quaternion.clone(); cam.near = 0.3; cam.updateProjectionMatrix(); cam.layers.set(2); this.scene.overrideMaterial = this.shWallMat;
+        this.shWRT.viewport.set(sx, sy, SH_TILE, SH_TILE); this.shWRT.scissor.set(sx, sy, SH_TILE, SH_TILE); this.shWRT.scissorTest = true; r.setRenderTarget(this.shWRT); r.clear(); r.render(this.scene, cam);
+        this.shWRT.scissorTest = false; this.scene.overrideMaterial = this.shMat; cam.layers.set(1); this.shSlotBy[rec.slot] = l; this.shWDraws = (this.shWDraws || 0) + 1; }
+      this.shBlit.material.uniforms.uSlot.value.set(sx / this.shWRT.width, sy / this.shWRT.height, SH_TILE / this.shWRT.width, SH_TILE / this.shWRT.height); r.setRenderTarget(this.shRT); this.shBlit.render(r); });
     this.shRT.viewport.set(0, 0, SH_COLS * SH_TILE, SH_ROWS * SH_TILE);
     if (drew) { this.scene.overrideMaterial = null; this.scene.background = bg; } r.setClearColor(col, al); r.autoClear = ac; }
   // floor plane y = 0 seen from its mirror camera, clipped at the floor (oblique near plane)

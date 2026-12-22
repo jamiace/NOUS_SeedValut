@@ -63,10 +63,11 @@ float shadowCov(int j, vec3 pw, float dist) {
   vec3 d = pw - uShP[j].xyz, F = uShF[j].xyz, R = uShR[j].xyz; float z = dot(d, F); if (z <= 0.) return 0.;
   vec2 p = vec2(dot(d, R), dot(d, cross(R, F))) * (uShF[j].w / z) * .5 + .5, e = min(p, 1. - p); float edge = min(e.x, e.y); if (edge <= 0.) return 0.;
   vec2 tile = vec2(float(j - (j / ${SH_COLS}) * ${SH_COLS}), float(j / ${SH_COLS})), a = (tile + p) / vec2(${SH_COLS}., ${SH_ROWS}.);
-  float ref = dist - .07, s = 0.; const vec2 o = 1.2 / vec2(${SH_COLS * SH_TILE}., ${SH_ROWS * SH_TILE}.);
-  s += step(ref, texture2D(tSh, a + vec2(-o.x, -o.y * .4)).r); s += step(ref, texture2D(tSh, a + vec2(o.x * .4, -o.y)).r);
-  s += step(ref, texture2D(tSh, a + vec2(o.x, o.y * .4)).r); s += step(ref, texture2D(tSh, a + vec2(-o.x * .4, o.y)).r);
-  return smoothstep(0., .05, edge) * (1. - s * .25);
+  /* r: nearest character; g: nearest wall. A tap is in shadow when a character is nearer the light than this point and no wall is: past a wall the light does not reach, so a character cannot shadow it */
+  float ref = dist - .07, wall = dist - .1 - dist * .015, s = 0.; const vec2 o = 1.2 / vec2(${SH_COLS * SH_TILE}., ${SH_ROWS * SH_TILE}.); vec2 t;
+  t = texture2D(tSh, a + vec2(-o.x, -o.y * .4)).rg; s += (1. - step(ref, t.r)) * step(wall, t.g); t = texture2D(tSh, a + vec2(o.x * .4, -o.y)).rg; s += (1. - step(ref, t.r)) * step(wall, t.g);
+  t = texture2D(tSh, a + vec2(o.x, o.y * .4)).rg; s += (1. - step(ref, t.r)) * step(wall, t.g); t = texture2D(tSh, a + vec2(-o.x * .4, o.y)).rg; s += (1. - step(ref, t.r)) * step(wall, t.g);
+  return smoothstep(0., .05, edge) * s * .25;
 }
 
 vec2 relief(vec2 uv, vec3 eye) {
