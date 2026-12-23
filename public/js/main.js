@@ -281,6 +281,25 @@ const MODS = {
       this.slots = [1, 2, 3, 4, 5, 6].map(i => world.pivot('Slot' + i)); this.car = { W: world.pivot('CarouselW'), O: world.pivot('CarouselO') };
       this.fuse = {}; for (const r of ['W', 'O']) { const m = M(r), f = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.22, 12), new THREE.MeshStandardMaterial({ color: 0xf5b041, emissive: 0xf5b041, emissiveIntensity: 1.6 })); f.rotation.z = Math.PI / 2; f.position.set(m.x, 1.25, m.z - 0.9); world.dyn.add(f); this.fuse[r] = f; }
       world.lampGate = l => l.c == null || l.c === 0 || st.slots[l.c - 1];
+      this.sideWalls();
+    },
+    /* the side of each room toward the centre block was open from the front wall (z -2.71) back to the block's own wall (z -5.32): a player could walk
+       from behind the panel straight into either room. A wall closes it, so the doorway is the only way in. It goes on as the block's wall face
+       (x ±4.715) with its material and texel density; the light it carries is the lightmap column at that face's front edge (z -5.319). */
+    sideWalls() {
+      let mat = null; for (const m of world.stage.meshes) { for (const x of [].concat(m.material || [])) if (x?.name === 'wall_27_41_51') { mat = x; break; } if (mat) break; }
+      const Z0 = -2.71, Z1 = -5.32, H = 5.8, T = 0.3;
+      for (const s of [-1, 1]) { const xf = 4.715 * s, xb = xf - T * s, g = new THREE.BoxGeometry(T, H, Z0 - Z1); g.translate((xf + xb) / 2, H / 2, (Z0 + Z1) / 2);
+        const P = g.attributes.position, N = g.attributes.normal, uv = g.attributes.uv, uv2 = new Float32Array(P.count * 2), tan = new Float32Array(P.count * 4);
+        for (let i = 0; i < P.count; i++) { const x = P.getX(i), y = P.getY(i), z = P.getZ(i), nx = N.getX(i), nz = N.getZ(i);
+          /* the block face: u = ∓0.303 z, v = 0.303 y; the ends (facing ±z) run their u along x */
+          const u = Math.abs(nz) > 0.5 ? 0.303 * x : -0.303 * s * z; uv.setXY(i, u, 0.303 * y);
+          uv2[i * 2] = s < 0 ? 0.8625 : 0.9199; /* one texel column inside the face's chart: its very edge is padding */ uv2[i * 2 + 1] = 0.6031 - (Math.min(8.676, Math.max(0.124, y)) - 0.124) * 0.009085;
+          /* tangent = the way u grows; w puts the bitangent up (+y) */ if (Math.abs(nz) > 0.5) tan.set([1, 0, 0, Math.sign(nz)], i * 4); else tan.set([0, 0, -s, Math.sign(nx * s)], i * 4); }
+        g.setAttribute('aUv2', new THREE.BufferAttribute(uv2, 2)); g.setAttribute('aTan', new THREE.BufferAttribute(tan, 4)); world.stage.disposables.push(g);
+        const w = new THREE.Mesh(g, mat || new THREE.MeshStandardMaterial({ color: 0x1b2933, roughness: 0.8 })); w.name = 'SideWall' + (s < 0 ? 'W' : 'O'); w.layers.enable(2); /* stops a lamp's light for character shadows */
+        world.dyn.add(w); world.shWalls?.push(w);
+        world.addCollider(w.name, (xf + xb) / 2, (Z0 + Z1) / 2, T, Z0 - Z1, 0, 0, H); }
     },
     apply() {
       this.slots.forEach((s, i) => s && (s.visible = st.slots[i]));
